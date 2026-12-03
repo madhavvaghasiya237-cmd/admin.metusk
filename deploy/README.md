@@ -2,7 +2,7 @@
 
 `admin.metusk.com` uses its own Node.js 24 runtime under `/opt/metusk-admin/node`, a `metusk-admin` system account, the `metusk-admin.service` systemd service, and a loopback-only listener on port 3002. Existing websites and their Node runtime are separate.
 
-Source releases live in `/opt/metusk-admin/releases/<commit>`; `/opt/metusk-admin/current` selects the deployed release. Install locked dependencies and build the release before changing this symlink. Keep the previous release for rollback.
+Source releases live in `/opt/metusk-admin/releases/<commit>`; `/opt/metusk-admin/current` selects the deployed release. Run `npm ci --include=dev --no-audit --no-fund` with the isolated Node runtime and build the release before changing this symlink. Build-time TypeScript dependencies are needed even when `NODE_ENV=production`. Keep the previous release for rollback. Deployments are currently manual; pushing to GitHub alone does not update the VPS.
 
 Production settings are stored only in `/etc/metusk-admin.env` with root-only permissions. Use `.env.example` for variable names, generate independent secrets for this environment, and set these paths:
 
