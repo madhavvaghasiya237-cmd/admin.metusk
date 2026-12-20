@@ -7,10 +7,13 @@ import { averageOrderTrend,percentageChange,sparklineValues,productCreationTrend
 import { getCrmLiveData } from "../lib/crm-live.ts";
 import type { CustomerData } from "../lib/customers.ts";
 import type { AnalyticsSnapshot } from "../lib/commerce-analytics.ts";
-import { getDemoAnalytics } from "../lib/demo-analytics.ts";
-import { createDemoCustomerData } from "../lib/customers.ts";
+import { getRangedDemoAnalytics, resolveDashboardRange } from "../lib/dashboard-range.ts";
+import { formatINR } from "../lib/format-inr.ts";
+import { createDemoCustomerData, getCustomerRows } from "../lib/customers.ts";
 
 const now="2026-11-30T12:00:00.000Z";
+const custom=resolveDashboardRange("month",new Date(now)), dashboardData=getRangedDemoAnalytics(custom,new Date(now));
+const emptyDashboard=getRangedDemoAnalytics({from:"2024-01-01",to:"2024-01-31"},new Date(now));
 const customers:CustomerData={source:"live",asOf:now,customers:[
   {id:"CUS-old",name:"Old",email:"old@example.test",country:"India",createdAt:"2026-10-01T00:00:00Z",lastLoginAt:now,lastSeenAt:now,referrerId:null},
   {id:"CUS-new",name:"New",email:"new@example.test",country:"India",createdAt:"2026-11-30T00:00:00Z",lastLoginAt:null,lastSeenAt:null,referrerId:"CUS-old"},
@@ -56,7 +59,7 @@ const React=require("react") as typeof import("react"),{renderToStaticMarkup}=re
 
 test("sales dashboard markup retains all original widgets, grid classes and controls",()=>{
   const {SalesDashboardContent}=componentModule(resolve("app/live-analytics.tsx"));
-  const props={name:"Admin",data:{...analytics,previous:analytics},customers,categories:["Hotfix","Embroidery"],period:"month",comparison:true,onPeriod:()=>{},onComparison:()=>{},onExport:()=>{},onReload:()=>{}};
+  const props={name:"Admin",data:{...dashboardData,source:"database"},customers,categories:["Hotfix","Embroidery"],period:"month",custom,comparison:true,onPeriod:()=>{},onCustom:()=>{},onComparison:()=>{},onExport:()=>{},onReload:()=>{}};
   const html=renderToStaticMarkup(React.createElement(SalesDashboardContent as import("react").ComponentType<typeof props>,props));
   for(const label of["Hey, Admin","Conversion Rate","Acquisition Cost","Average Revenue","Expense Total","Revenue &amp; Orders","Top Selling Categories","Average Order Value","Customer Segmentation","Traffic Analysis","Top Performing Campaigns"])assert.ok(html.includes(label),label);
   for(const name of["metrics-grid","dashboard-grid","revenue-card","categories-card","average-card","segmentation-card","traffic-card","campaign-card"])assert.ok(html.includes(`class="${name}"`)||html.includes(` ${name}"`),name);
@@ -70,11 +73,11 @@ test("empty live customer overview preserves all four original summaries and min
   assert.equal((html.match(/class="customer-summary-sparkline"/g)??[]).length,4);assert.ok(!/NaN|Infinity/.test(html));
 });
 
-test("demo sales cards retain sample values/campaigns and the donut has a replayable smooth reveal",()=>{
+test("demo sales cards show reconciled values/campaigns and a replayable smooth donut reveal",()=>{
   const {SalesDashboardContent}=componentModule(resolve("app/live-analytics.tsx"));
-  const props={name:"Admin",data:getDemoAnalytics("month",new Date(now)),customers:createDemoCustomerData(new Date(now)),categories:["Hotfix","Embroidery","Jacquard","Beads"],period:"month",comparison:true,onPeriod:()=>{},onComparison:()=>{},onExport:()=>{},onReload:()=>{}};
+  const props={name:"Admin",data:dashboardData,customers:createDemoCustomerData(new Date(now)),categories:["Hotfix","Embroidery","Jacquard","Beads"],period:"month",custom,comparison:true,onPeriod:()=>{},onCustom:()=>{},onComparison:()=>{},onExport:()=>{},onReload:()=>{}};
   const html=renderToStaticMarkup(React.createElement(SalesDashboardContent as import("react").ComponentType<typeof props>,props));
-  for(const label of["15.09%","42.3%","Festive Collection Search","Studio Pass Retargeting","3552","1225","965"])assert.ok(html.includes(label),label);
+  for(const label of[`${dashboardData.metrics.conversion!.toFixed(2)}%`,formatINR(dashboardData.summary.capturedPaise/100),"Festive Collection Search","Studio Pass Retargeting","% share","Total</text>"])assert.ok(html.includes(label),label);
   assert.ok(html.includes('class="category-reveal"'));assert.ok(html.includes('pathLength="1"'));assert.ok(html.includes('<mask'));assert.equal((html.match(/class="donut-slice"/g)??[]).length,4);
   assert.ok(!/NaN|Infinity/.test(html));assert.ok(!html.includes("No campaign data yet"));
   assert.ok(html.includes('aria-label="Pause Festive Collection Search"'));assert.ok(html.includes('aria-label="Start Discover Metusk"'));
@@ -86,12 +89,12 @@ test("demo sales cards retain sample values/campaigns and the donut has a replay
 
 test("sales charts retain controls across periods and comparison states without inventing live traffic",()=>{
   const {SalesDashboardContent}=componentModule(resolve("app/live-analytics.tsx"));
-  for(const period of ["week","month","quarter","year"] as const)for(const comparison of [false,true]){
-    const props={name:"Admin",data:getDemoAnalytics(period,new Date(now)),customers:createDemoCustomerData(new Date(now)),categories:[],period,comparison,onPeriod:()=>{},onComparison:()=>{},onExport:()=>{},onReload:()=>{}};
+  for(const period of ["today","last-7","last-30","month","last-month","year","custom"] as const)for(const comparison of [false,true]){
+    const props={name:"Admin",data:getRangedDemoAnalytics(resolveDashboardRange(period,new Date(now),custom),new Date(now)),customers:createDemoCustomerData(new Date(now)),categories:[],period,custom,comparison,onPeriod:()=>{},onCustom:()=>{},onComparison:()=>{},onExport:()=>{},onReload:()=>{}};
     const html=renderToStaticMarkup(React.createElement(SalesDashboardContent as import("react").ComponentType<typeof props>,props));
     for(const label of ["Revenue across the selected period","Daily average paid order value","New and returning customer activity","Daily demo website sessions"])assert.ok(html.includes(`aria-label="${label}"`));
     assert.ok(html.includes(`aria-checked="${comparison}"`));assert.ok(html.includes('aria-label="Time range"'));assert.ok(!/NaN|Infinity|undefined/.test(html));
-    const empty=renderToStaticMarkup(React.createElement(SalesDashboardContent as import("react").ComponentType<Record<string,unknown>>,{...props,data:{...analytics,timeline:[],categorySales:[]},customers:null}));
+    const empty=renderToStaticMarkup(React.createElement(SalesDashboardContent as import("react").ComponentType<Record<string,unknown>>,{...props,data:{...emptyDashboard,source:"database"},customers:null}));
     assert.ok(empty.includes("Website traffic not connected"));assert.ok(!empty.includes("Daily demo website sessions"));assert.ok(!/NaN|Infinity/.test(empty));
   }
 });
@@ -100,12 +103,43 @@ test("category rings handle zero, tiny and single-category slices and retain cat
   const {SalesDashboardContent}=componentModule(resolve("app/live-analytics.tsx"));
   for(const counts of [[0,0],[1,1000000],[3]]){
     const categorySales=counts.map((sales,index)=>({category:`Category ${index}`,sales,revenuePaise:sales*100}));
-    const props={name:"Admin",data:{...analytics,categorySales},customers:null,categories:[],period:"month",comparison:false,onPeriod:()=>{},onComparison:()=>{},onExport:()=>{},onCategory:()=>{},onReload:()=>{}};
+    const props={name:"Admin",data:{...dashboardData,categorySales},customers:null,categories:[],period:"month",custom,comparison:false,onPeriod:()=>{},onCustom:()=>{},onComparison:()=>{},onExport:()=>{},onCategory:()=>{},onReload:()=>{}};
     const html=renderToStaticMarkup(React.createElement(SalesDashboardContent as import("react").ComponentType<typeof props>,props));
     assert.equal((html.match(/class="donut-slice"/g)??[]).length,counts.filter(Boolean).length);
-    assert.ok(!/NaN|Infinity/.test(html));assert.ok(html.includes("Category 0</button>"));
-    if(counts.every(count=>!count))assert.ok(html.includes("No category sales yet"));
+    assert.ok(!/NaN|Infinity/.test(html));
+    if(counts.every(count=>!count))assert.ok(html.includes("No sales yet. Categories will appear after the first order."));
+    else assert.ok(html.includes("Category 0</button>"));
   }
+});
+
+test("KPI cost direction changes color without changing the accessible arrow direction",()=>{
+  const {Change}=componentModule(resolve("app/live-analytics.tsx"));
+  for(const trendDirection of ["higher-is-better","lower-is-better"])for(const value of [-8.5,8.5]){
+    const html=renderToStaticMarkup(React.createElement(Change as import("react").ComponentType<Record<string,unknown>>,{value,trendDirection}));
+    assert.equal(html.includes("negative"),trendDirection==="lower-is-better"?value>0:value<0);
+    assert.ok(html.includes(`aria-label="${value<0?"Decreased":"Increased"} by 8.5% compared to the previous period"`));
+    assert.ok(html.includes(value<0?"lucide-arrow-down":"lucide-arrow-up"));
+  }
+});
+
+test("empty dashboard hides KPI trends and loading renders skeletons in every card",()=>{
+  const {SalesDashboardContent}=componentModule(resolve("app/live-analytics.tsx"));
+  const props={name:"Admin",data:emptyDashboard,categories:[],period:"custom",custom:emptyDashboard.range,comparison:true,onPeriod:()=>{},onCustom:()=>{},onComparison:()=>{},onExport:()=>{},onReload:()=>{}};
+  const html=renderToStaticMarkup(React.createElement(SalesDashboardContent as import("react").ComponentType<typeof props>,props));
+  assert.ok(html.includes("No orders in this period yet"));assert.ok(html.includes("No sales yet. Categories will appear after the first order."));
+  const metrics=html.slice(html.indexOf('class="metrics-grid"'),html.indexOf('class="dashboard-grid"'));
+  assert.equal((metrics.match(/<h2>—<\/h2>/g)??[]).length,4);assert.ok(!metrics.includes('class="change'));
+  const loading=renderToStaticMarkup(React.createElement(SalesDashboardContent as import("react").ComponentType<Record<string,unknown>>,{...props,data:null,loading:true}));
+  assert.equal((loading.match(/dashboard-value-skeleton/g)??[]).length,4);
+  assert.equal((loading.match(/aria-label="Loading dashboard card"/g)??[]).length,6);
+  assert.ok(!loading.includes("No orders in this period yet"));
+});
+
+test("header language selector keeps only English after Hindi and Gujarati are removed",()=>{
+  const LanguageSelector=componentModule(resolve("app/language-selector.tsx")).default;
+  const html=renderToStaticMarkup(React.createElement(LanguageSelector as import("react").ComponentType));
+  assert.ok(html.includes('aria-label="Language"'));assert.ok(html.includes("EN"));assert.ok(html.includes("English"));
+  assert.equal((html.match(/<option/g)??[]).length,1);assert.ok(!/GU|हिन्दी|ગુજરાતી/.test(html));
 });
 
 test("admin shell keeps its navigation and original sales dashboard instead of a payment-card replacement",()=>{
@@ -113,7 +147,42 @@ test("admin shell keeps its navigation and original sales dashboard instead of a
   const html=renderToStaticMarkup(React.createElement(component as import("react").ComponentType<Record<string,unknown>>,{user:{name:"Owner",email:"owner@example.test"}}));
   for(const link of["#products","#orders","#customers","#customer-dashboard","#seller-kyc","#all-sellers","#licenses","#payment-transactions","#analytics","#settings"])assert.ok(html.includes(`href="${link}"`),link);
   for(const label of["Hey, Owner","Revenue &amp; Orders","Top Selling Categories","Average Order Value","Customer Segmentation","Traffic Analysis","Top Performing Campaigns"])assert.ok(html.includes(label),label);
-  assert.ok(html.includes("Seller Settings"));assert.ok(html.includes("Edit Order"));assert.ok(!html.includes("NaN"));
+  assert.ok(html.includes("Seller Settings"));assert.ok(!html.includes("Edit Order"));assert.ok(!html.includes("New Order"));assert.ok(html.includes('aria-label="Language"'));assert.ok(!html.includes("flag-stripes"));assert.ok(!html.includes("NaN"));
+});
+
+test("seller product pages show previews, current prices and sales without a dialog",()=>{
+  const {SellerProductsContent}=componentModule(resolve("app/seller-products.tsx"));
+  const data={source:"database",seller:{id:"seller-one",name:"Aarav Shah",storeName:"Aarav <Studio>",email:"aarav@example.test",kycStatus:"approved",demo:true},products:[{id:"product-one",name:"Floral design",category:"Hotfix",price:249.5,status:"Published",sales:3,description:"Gold floral motif",createdAt:now,imageUrl:null}]};
+  const html=renderToStaticMarkup(React.createElement(SellerProductsContent as import("react").ComponentType<Record<string,unknown>>,{data,onBack:()=>{},onRefresh:()=>{}}));
+  for(const label of["Seller products","Aarav &lt;Studio&gt;","aarav@example.test","KYC completed","Uploaded designs","Total sales","Designs with sales","Gold floral motif","Current price","₹249.5","Sold","Demo preview"])assert.ok(html.includes(label),label);
+  assert.ok(html.includes('role="img"'));assert.ok(html.includes('#sellers/seller-one/overview'));assert.ok(!html.includes('<dialog'));assert.ok(!/NaN|undefined/.test(html));
+  const empty=renderToStaticMarkup(React.createElement(SellerProductsContent as import("react").ComponentType<Record<string,unknown>>,{data:{...data,products:[]},onBack:()=>{},onRefresh:()=>{}}));
+  assert.ok(empty.includes("No uploaded designs yet"));
+});
+
+test("seller profile has identity, masked bank details, financial records and seller-only sections",()=>{
+  const {SellerDetailsContent}=componentModule(resolve("app/seller-details.tsx"));
+  const seller={id:"seller-one",name:"Aarav Shah",store_name:"Aarav Studio",email:"aarav@example.test",products:[],kyc_status:"approved",provider_status:"not_connected",ready:false,grossPaise:0,availablePaise:0,unconfiguredSales:1,hold_reason:"",financial_hold:0,updated_at:now,account_id:null,gateway_key:"PRIVATE_GATEWAY"};
+  const data={source:"database",seller,policy:null,nextCycle:null,operational:false,gatewayMode:"unconfigured",ledger:[],payouts:[],orders:[],activity:[]};
+  const products={source:"database",seller:{id:seller.id,name:seller.name,email:seller.email,storeName:seller.store_name,kycStatus:"approved",demo:true},products:[]};
+  const kyc={id:"kyc-one",version:2,status:"approved",submittedAt:now,reviewedAt:now,folderStatus:"synced",reviewNote:"Demo review",documents:[],history:[],details:{legalName:seller.name,phone:"+910000000001",businessType:"individual",address:"Demo address",city:"Surat",state:"Gujarat",postalCode:"395001",maskedPan:"••••••1234X",bankName:"Demo Bank",accountHolder:seller.name,maskedAccountNumber:"••••0001",ifsc:"DEMO0000001",consentAt:now,consentVersion:"seller-kyc-v1",pan:"PRIVATE_PAN",accountNumber:"PRIVATE_BANK"}};
+  const render=(tab:string)=>renderToStaticMarkup(React.createElement(SellerDetailsContent as import("react").ComponentType<Record<string,unknown>>,{data,products,kyc,tab,onBack:()=>{},onRefresh:()=>{},onTabChange:()=>{}}));
+  const html=render("overview");
+  for(const label of["Seller details","Contact information","Business information","Identity &amp; KYC","Bank &amp; settlements","Demo review","••••0001","Commission review required"])assert.ok(html.includes(label),label);
+  assert.equal((html.match(/role="tab"/g)??[]).length,7);assert.ok(!html.includes("PRIVATE_"));assert.ok(!html.includes("<dialog"));
+  for(const [tab,label] of[["orders","No orders for this seller"],["earnings","No confirmed seller earnings"],["payouts","No payout allocations"],["documents","No identity or bank proofs"],["activity","No seller activity recorded"]])assert.ok(render(tab).includes(label),tab);
+});
+
+test("customer overview contains only that customer's purchases and removes CRM panels and tabs",()=>{
+  const component=componentModule(resolve("app/customer-details.tsx")).default;
+  const data=createDemoCustomerData(new Date(now)),customer=getCustomerRows(data)[0];
+  assert.ok(customer.orders.length>0);
+  const html=renderToStaticMarkup(React.createElement(component as import("react").ComponentType<Record<string,unknown>>,{customer,data,tab:"overview",onTabChange:()=>{},onOrder:()=>{}}));
+  assert.ok(html.includes("Purchase History"));assert.ok(html.includes("Customer information"));
+  for(const order of customer.orders)assert.ok(html.includes(order.id),order.id);
+  for(const order of data.orders.filter(order=>order.customerId!==customer.id))assert.ok(!html.includes(order.id),order.id);
+  for(const label of[">Activity</button>",">Deals</button>","Engagement Score","Total Spending","Add Note","Business Information","Sales owner"])assert.ok(!html.includes(label),label);
+  assert.equal((html.match(/role="tab"/g)??[]).length,2);
 });
 
 test("SEO fields render stored values, accessible hints and a text-only search preview",()=>{

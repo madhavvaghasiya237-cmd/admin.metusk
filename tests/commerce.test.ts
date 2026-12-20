@@ -17,6 +17,7 @@ import { CommerceError, cycleInstant, policyInput } from "../lib/commerce.ts";
 import { RazorpayGateway, verifySignature } from "../lib/razorpay.ts";
 import { createCommerceHandlers } from "../lib/commerce-http.ts";
 import { isCommerceSnapshot } from "../lib/commerce-client.ts";
+import { isSellerProductsSnapshot, isSellerDetailsSnapshot, parseSellerProductsLocation, parseSellerDetailsLocation } from "../lib/seller-products.ts";
 import { isLicenseStore } from "../lib/licenses.ts";
 import { isPaymentSnapshot, getPaymentSummary, filterPayments, defaultPaymentFilters, buildPaymentInvoice } from "../lib/payments.ts";
 
@@ -71,6 +72,51 @@ test("fresh migrations are repeatable, empty of demo commerce data and survive d
   await store.migrate();assert.equal((await store.customers()).orders.length,0);assert.equal((await store.licenses()).keys.length,0);const o=await order();
   database.close();database=new DatabaseSync(join(directory,"app.sqlite"));const reopened=new CommerceStore(new CommerceDatabase(database),encryptionKey);assert.equal((await reopened.customers()).orders[0].id,o.id);
   assert.equal((await reopened.licenses()).packages.length,1);assert.equal(isLicenseStore(await reopened.licenses()),true);
+});
+
+test("seller pages keep products, prices, sales and orders scoped to one seller with admin-only access",async()=>{
+  await prepareSeller();const sale=await captured();
+  await catalog.update(productId,{name:"Design",category:"Hotfix",price:"249.50",status:"Published",version:1},admin.id);
+  const other={...seller,id:"other-seller",name:"Other Seller",email:"other@example.test"};
+  database.prepare("INSERT INTO metusk_admin_user VALUES(?,?,?)").run(other.id,other.name,other.email);
+  await finance.register(other,{storeName:"Other Studio"});
+  await catalog.create([{name:"Other design",category:"Beads",price:99,status:"Published"}],admin.id);
+  const otherProduct=(await catalog.snapshot()).products.find(product=>product.name==="Other design")!;
+  await finance.assignProduct(otherProduct.id,{sellerId:other.id},admin);
+  const otherOrder=await store.createOrder({customerId,productId:otherProduct.id,requestId:randomUUID()},admin);
+  const products=await (await api().admin(request(`sellers/${seller.id}/products`),["sellers",seller.id,"products"])).json();
+  assert.ok(isSellerProductsSnapshot(products));assert.deepEqual(products.products.map((product:{id:string})=>product.id),[productId]);
+  assert.equal(products.products[0].price,249.5);assert.equal(products.products[0].sales,1);assert.equal(products.products[0].imageUrl,null);
+  const detail=await (await api().admin(request(`sellers/${seller.id}`),["sellers",seller.id])).json();
+  assert.ok(isSellerDetailsSnapshot(detail));assert.equal(detail.activity.find((event:{action:string;detail:string})=>event.action==="product.seller_assigned")?.detail,"Design");assert.deepEqual(detail.orders.map((order:{id:string})=>order.id),[sale.o.id]);assert.equal(detail.orders[0].amount_paise,12345);
+  assert.ok(!JSON.stringify(detail).includes(otherOrder.id));assert.ok(!JSON.stringify(detail).includes(other.email));
+  assert.equal((await api(null).admin(request(`sellers/${seller.id}/products`),["sellers",seller.id,"products"])).status,401);
+  assert.equal((await api(buyer).admin(request(`sellers/${seller.id}`),["sellers",seller.id])).status,403);
+  assert.equal((await api().admin(request("sellers/missing"),["sellers","missing"])).status,404);
+  assert.equal(parseSellerProductsLocation(`#seller-products/${seller.id}`),seller.id);
+  assert.deepEqual(parseSellerDetailsLocation(`#sellers/${seller.id}/activity`),{id:seller.id,tab:"activity"});
+  assert.equal(parseSellerDetailsLocation("#sellers/../overview"),null);assert.equal(parseSellerProductsLocation("#seller-products/x/extra"),null);
+  assert.equal(isSellerProductsSnapshot({...products,products:[{...products.products[0],imageUrl:"https://untrusted.test/private.png"}]}),false);
+});
+
+test("image previews keep private authorization, clean-file checks, MIME types and integrity checks",async()=>{
+  await finance.register(seller,{storeName:"Studio"});await finance.assignProduct(productId,{sellerId:seller.id},admin);
+  const bytes=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jE1sAAAAASUVORK5CYII=","base64");
+  const image=await uploads.upload(productId,admin,bytes,"preview.png","image/png");
+  const path=["uploads",image.id,"preview"];
+  assert.equal((await api().admin(request(`uploads/${image.id}/preview`),path)).status,404);
+  assert.equal((await finance.products(seller.id)).products[0].imageUrl,null);
+  database.prepare("UPDATE metusk_upload SET scan_status='clean' WHERE id=?").run(image.id);
+  const response=await api().admin(request(`uploads/${image.id}/preview`),path);
+  assert.equal(response.status,200);assert.equal(response.headers.get("content-type"),"image/png");assert.equal(response.headers.get("content-disposition"),"inline");assert.equal(response.headers.get("cache-control"),"private, no-store");
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()),bytes);
+  assert.equal((await finance.products(seller.id)).products[0].imageUrl,`/api/admin/uploads/${image.id}/preview`);
+  assert.equal((await api(null).admin(request(`uploads/${image.id}/preview`),path)).status,401);assert.equal((await api(buyer).admin(request(`uploads/${image.id}/preview`),path)).status,403);
+  const pdf=await uploads.upload(productId,admin,Buffer.from("%PDF-1.7 sample"),"design.pdf","application/pdf");
+  database.prepare("UPDATE metusk_upload SET scan_status='clean' WHERE id=?").run(pdf.id);
+  assert.equal((await api().admin(request(`uploads/${pdf.id}/preview`),["uploads",pdf.id,"preview"])).status,404);
+  writeFileSync(join(directory,"files",image.id),"tampered");
+  assert.equal((await api().admin(request(`uploads/${image.id}/preview`),path)).status,503);
 });
 
 test("orders take the authoritative price, product and package; retries cannot forge or duplicate them",async()=>{

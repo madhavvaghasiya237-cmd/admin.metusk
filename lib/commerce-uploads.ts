@@ -50,6 +50,12 @@ export class CommerceUploads {
     const path=join(await this.directory(),identifier(id)),status=await this.scan(path);if(status!=="clean")throw new CommerceError("Configure the malware scanner before releasing this upload.",503);
     await this.store.db.run(async c=>{const rows=await query(c,"UPDATE metusk_upload SET scan_status='clean' WHERE id=$1 RETURNING id",[id]);if(!rows.length)throw new CommerceError("File not found.",404);await this.store.audit(c,actor.id,"file.scanned",id);},true);return {id,scanStatus:status};
   }
+  async preview(id:string,actor:CommerceActor){
+    if(actor.role!=="admin")throw new CommerceError("Administrator access is required.",403);
+    const file=await this.download(id,actor);
+    if(file.upload.scan_status!=="clean"||!["image/png","image/jpeg"].includes(file.upload.mime))throw new CommerceError("Image preview not available.",404);
+    return file;
+  }
   async download(id:string,actor:CommerceActor,customerId?:string){
     const upload=await this.store.db.run(async c=>{const [file]=await query<Upload>(c,"SELECT * FROM metusk_upload WHERE id=$1",[identifier(id)]);if(!file)throw new CommerceError("File not found.",404);
       const [owner]=await query<{seller_id:string}>(c,"SELECT seller_id FROM metusk_product_seller WHERE product_id=$1",[file.product_id]);

@@ -59,6 +59,7 @@ import type { PaymentEvent } from "../lib/payments";
 import { ensureDemoOrderLicenses } from "../lib/licenses";
 import { commerceRequest, isCommerceSnapshot, isLiveCustomerData } from "../lib/commerce-client";
 import LiveAnalytics from "./live-analytics";
+import LanguageSelector from "./language-selector";
 import CommerceOrder from "./commerce-order";
 import ProductAssets from "./product-assets";
 import SeoFields, { seoFromForm } from "./seo-fields";
@@ -77,6 +78,10 @@ import type { CustomerTab } from "../lib/customer-profile";
 import { authClient } from "../lib/auth-client";
 import SellerKycAdmin from "./seller-kyc-admin";
 import SellerSettings from "./seller-settings";
+import SellerProducts from "./seller-products";
+import SellerDetails from "./seller-details";
+import { parseSellerProductsLocation, parseSellerDetailsLocation } from "../lib/seller-products";
+import type { SellerTab } from "../lib/seller-products";
 import BulkProducts from "./bulk-products";
 import type { ProductImportRow } from "../lib/product-import";
 import { catalogInput, isCatalogSnapshot } from "../lib/catalog";
@@ -93,6 +98,8 @@ type View =
   | "customer-details"
   | "seller-kyc"
   | "all-sellers"
+  | "seller-products"
+  | "seller-details"
   | "seller-settings"
   | "seller-earnings"
   | "seller-payouts"
@@ -111,6 +118,8 @@ const viewNames: Record<View, string> = {
   "customer-details": "Customer Details",
   "seller-kyc": "Seller KYC",
   "all-sellers": "All Sellers",
+  "seller-products": "Seller Products",
+  "seller-details": "Seller Details",
   "seller-settings": "Seller Settings",
   "seller-earnings": "Seller Earnings",
   "seller-payouts": "Seller Payouts",
@@ -193,7 +202,7 @@ export default function MetuskAdmin({ user }: { user: { name: string; email: str
   }
 
   const [view, setView] = useState<View>("dashboard");
-  const activeNavView = view === "customer-details" ? "customers" : view === "bulk-products" ? "products" : view;
+  const activeNavView = view === "customer-details" ? "customers" : view === "bulk-products" ? "products" : view === "seller-products" || view === "seller-details" ? "all-sellers" : view;
   const [collapsed, setCollapsed] = useState(false);
   const [mobileNav, setMobileNav] = useState(false);
   const [groups, setGroups] = useState(["Products", "Orders"]);
@@ -246,6 +255,8 @@ export default function MetuskAdmin({ user }: { user: { name: string; email: str
   const [editing, setEditing] = useState<CatalogProduct | null>(null);
   const [customerId, setCustomerId] = useState("CUS-1001");
   const [customerTab, setCustomerTab] = useState<CustomerTab>("overview");
+  const [sellerId, setSellerId] = useState("");
+  const [sellerTab, setSellerTab] = useState<SellerTab>("overview");
   const popoverRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -320,13 +331,17 @@ export default function MetuskAdmin({ user }: { user: { name: string; email: str
   useEffect(() => {
     const sync = () => {
       const location = parseCustomerLocation(window.location.hash);
-      const v = location ? "customer-details" : window.location.hash.slice(1);
+      const productSeller = parseSellerProductsLocation(window.location.hash);
+      const sellerLocation = parseSellerDetailsLocation(window.location.hash);
+      const v = productSeller ? "seller-products" : sellerLocation ? "seller-details" : location ? "customer-details" : window.location.hash.slice(1);
       if (location) { setCustomerId(location.id); setCustomerTab(location.tab); }
+      if (productSeller) { setSellerId(productSeller); window.scrollTo({ top: 0, behavior: "instant" }); }
+      if (sellerLocation) { setSellerId(sellerLocation.id); setSellerTab(sellerLocation.tab); window.scrollTo({ top: 0, behavior: "instant" }); }
       if (validViews.includes(v)) {
         setView(v as View);
         if (v === "new-product") { setEditing(null); setProductName(""); }
         if (v === "customer-dashboard" || v === "customers" || v === "customer-details") setGroups((current) => current.includes("Customers") ? current : [...current, "Customers"]);
-        if (v === "all-sellers" || v === "seller-kyc" || v === "seller-settings") setGroups((current) => current.includes("Sellers") ? current : [...current, "Sellers"]);
+        if (v === "all-sellers" || v.startsWith("seller-")) setGroups((current) => current.includes("Sellers") ? current : [...current, "Sellers"]);
         if (v === "payments" || v.startsWith("payment-")) setGroups((current) => current.includes("Payments") ? current : [...current, "Payments"]);
         if (v === "licenses" || v === "license-packages") setGroups((current) => current.includes("Licence Keys") ? current : [...current, "Licence Keys"]);
         setQuery("");
@@ -638,8 +653,6 @@ export default function MetuskAdmin({ user }: { user: { name: string; email: str
       icon: ShoppingBag,
       links: [
         "orders",
-        { label: "New Order" },
-        { label: "Edit Order" },
       ],
     },
     {
@@ -837,9 +850,9 @@ export default function MetuskAdmin({ user }: { user: { name: string; email: str
                       ) : (
                         <button
                           key={link.label}
-                          title={link.label === "New Order" ? "Create order" : "This screen is not implemented"}
+                          title="This screen is not implemented"
                           onClick={() =>
-                            link.label === "New Order" ? adminDemoMode ? setToast("Demo orders are shown in preview. New order creation is available with live data.") : setModal("new-order") : link.label === "Edit Order" ? navigate("orders") : setToast(`${link.label} is not implemented yet.`)
+                            setToast(`${link.label} is not implemented yet.`)
                           }
                         >
                           {link.label}
@@ -957,7 +970,7 @@ export default function MetuskAdmin({ user }: { user: { name: string; email: str
                   <p className="nav-label">PAGES</p>
                   {validViews
                     .filter((v) =>
-                      viewNames[v as View]
+                      v !== "seller-products" && v !== "seller-details" && viewNames[v as View]
                         .toLowerCase()
                         .includes(search.toLowerCase()),
                     )
@@ -1012,7 +1025,7 @@ export default function MetuskAdmin({ user }: { user: { name: string; email: str
                           </button>
                         ))}
                       {!validViews.some((v) =>
-                        viewNames[v as View]
+                        v !== "seller-products" && v !== "seller-details" && viewNames[v as View]
                           .toLowerCase()
                           .includes(search.toLowerCase()),
                       ) &&
@@ -1067,39 +1080,7 @@ export default function MetuskAdmin({ user }: { user: { name: string; email: str
                 </div>
               )}
             </div>
-            <span
-              className="language-indicator"
-              role="img"
-              aria-label="English"
-              title="English"
-            >
-              <svg viewBox="0 0 60 60" aria-hidden="true">
-                <defs>
-                  <pattern
-                    id="flag-stripes"
-                    width="60"
-                    height="9.24"
-                    patternUnits="userSpaceOnUse"
-                  >
-                    <rect width="60" height="9.24" fill="#fff" />
-                    <rect width="60" height="4.62" fill="#b22234" />
-                  </pattern>
-                </defs>
-                <rect width="60" height="60" fill="url(#flag-stripes)" />
-                <rect width="30" height="32.3" fill="#3c3b6e" />
-                {[6, 13, 20, 27].map((y) =>
-                  [5, 12, 19, 26].map((x) => (
-                    <circle
-                      key={`${x}-${y}`}
-                      cx={x}
-                      cy={y}
-                      r="1.3"
-                      fill="white"
-                    />
-                  )),
-                )}
-              </svg>
-            </span>
+            <LanguageSelector />
             <div className="popover-anchor">
               <IconButton
                 icon={Settings}
@@ -1131,13 +1112,15 @@ export default function MetuskAdmin({ user }: { user: { name: string; email: str
             </div>
           </div>
         </header>
-        <main key={view} id="main-content" className={view === "customer-dashboard" ? "ncrm-page" : view === "customer-details" ? "ncustomer-page" : undefined}>
+        <main key={view} id="main-content" className={view === "customer-dashboard" ? "ncrm-page" : view === "customer-details" || view === "seller-details" ? "ncustomer-page" : undefined}>
           {["products", "new-product", "bulk-products"].includes(view) && catalogLoading && <p role="status" className="crm-demo-notice">{adminDemoMode ? "Loading demo catalogue…" : "Loading catalogue from the database…"}</p>}
           {["products", "new-product", "bulk-products"].includes(view) && catalogError && <div className="payment-error" role="alert"><span>{catalogError}</span><button className="button" onClick={() => adminDemoMode ? window.location.reload() : setCatalogReload((value) => value + 1)}>Reload catalogue</button></div>}
           {commerceError && <div className="payment-error" role="alert"><span>{commerceError}</span><button className="button" onClick={() => setCommerceReload(n => n + 1)}>Reload backend</button></div>}
-          {(view === "dashboard" || view === "analytics") && <LiveAnalytics title={view === "analytics" ? "Analytics overview" : undefined} name={profile.name} customers={customerData} categories={categories} onCategory={category => { navigate("products"); setCategory(category); }} />}
+          {(view === "dashboard" || view === "analytics") && <LiveAnalytics title={view === "analytics" ? "Analytics overview" : undefined} name={profile.name} customers={customerData} categories={categories} products={products} onCategory={category => { navigate("products"); setCategory(category); }} />}
           {view === "seller-kyc" && <SellerKycAdmin onToast={setToast} />}
           {view === "all-sellers" && <SellerSettings section="directory" onReviewKyc={() => navigate("seller-kyc")} />}
+          {view === "seller-products" && <SellerProducts key={sellerId} sellerId={sellerId} onBack={() => navigate("all-sellers")} />}
+          {view === "seller-details" && <SellerDetails key={sellerId} sellerId={sellerId} tab={sellerTab} onTabChange={tab => { setSellerTab(tab); navigate("seller-details", `#sellers/${sellerId}/${tab}`); }} onBack={() => navigate("all-sellers")} />}
           {view === "seller-settings" && <SellerSettings onReviewKyc={() => navigate("seller-kyc")} />}
           {view === "seller-earnings" && <SellerSettings section="earnings" onReviewKyc={() => navigate("seller-kyc")} />}
           {view === "seller-payouts" && <SellerSettings section="payouts" onReviewKyc={() => navigate("seller-kyc")} />}
@@ -1640,7 +1623,7 @@ export default function MetuskAdmin({ user }: { user: { name: string; email: str
           )}
           {view === "customer-dashboard" && <CustomerDashboard data={customerData} filters={crmFilters} onConfigure={() => setModal("customer-config")} onReport={() => exportCustomers()} />}
           {view === "customer-details" && (
-            customerData && activeCustomer ? <CustomerDetails key={activeCustomer.id} customer={activeCustomer} data={customerData} tab={customerTab} onTabChange={(tab) => openCustomer(activeCustomer.id, tab)} author={profile.name} onOrder={(id) => setSelectedOrder(availableOrders.find((order) => order.id === id) ?? null)} /> : customerData ? <div className="empty-state"><UserRound size={32} /><h3>Customer not found</h3><p>This customer was not found in the database.</p><button className="button" onClick={() => openCustomers()}>View customers</button></div> : <p role="status">Loading customer details…</p>
+            customerData && activeCustomer ? <CustomerDetails key={activeCustomer.id} customer={activeCustomer} data={customerData} tab={customerTab} onTabChange={(tab) => openCustomer(activeCustomer.id, tab)} onOrder={(id) => setSelectedOrder(availableOrders.find((order) => order.id === id) ?? null)} /> : customerData ? <div className="empty-state"><UserRound size={32} /><h3>Customer not found</h3><p>This customer was not found in the database.</p><button className="button" onClick={() => openCustomers()}>View customers</button></div> : <p role="status">Loading customer details…</p>
           )}
           {(view === "payments" || view === "payment-transactions" || view === "payment-refunds" || view === "payment-invoices") && (
             <PaymentWorkspace view={view} service={paymentService} gatewayMode={gatewayMode} merchant={profile.workspace} onNavigate={navigate} onViewCustomer={openCustomer} onViewOrder={(id) => { const order = availableOrders.find((order) => order.id === id); if (order) setSelectedOrder(order); else setToast("Order not found. Refresh the payment list and try again."); }} onExport={download} onToast={setToast} />
@@ -1974,6 +1957,7 @@ export default function MetuskAdmin({ user }: { user: { name: string; email: str
             Payment status is confirmed by the provider. Manage captures and refunds in Payments.
           </p>
           <div className="modal-actions">
+            <button className="button" disabled title="Order editing is unavailable: the order API is read-only."><Pencil size={16} />Edit</button>
             <button
               className="button"
               onClick={() =>

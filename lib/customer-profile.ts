@@ -1,7 +1,7 @@
 import demo from "./customer-profile-demo.json" with { type: "json" };
 import type { CustomerData, CustomerRow } from "./customers.ts";
 
-export const customerTabs = ["overview", "activity", "deals", "documents"] as const;
+export const customerTabs = ["overview", "documents"] as const;
 export type CustomerTab = typeof customerTabs[number];
 export const noteCategories = ["Product Feedback", "Requirements", "Financial"] as const;
 export type CustomerNote = {
@@ -17,7 +17,7 @@ export function parseCustomerLocation(hash: string): { id: string; tab: Customer
   const match = /^#customers\/(CUS-(?:\d{4}|[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12})|[1-9]\d{0,5})\/(overview|activity|deals|documents)$/.exec(hash);
   if (!match) return null;
   const id = /^\d+$/.test(match[1]) ? `CUS-${1000 + Number(match[1])}` : match[1];
-  return { id, tab: match[2] as CustomerTab };
+  return { id, tab: match[2] === "documents" ? "documents" : "overview" };
 }
 
 export function getCustomerBusiness(customerId: string) {

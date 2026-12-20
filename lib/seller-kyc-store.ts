@@ -188,8 +188,12 @@ export class SellerKycStore {
   }
 
   async own(actor: KycActor) {
+    return this.forOwner(actor.id);
+  }
+
+  async forOwner(ownerId: string) {
     return this.withFolder(await this.run(async (connection) => {
-      const [row] = await this.query<KycRow>(connection, "SELECT * FROM seller_kyc WHERE owner_id = $1", [actor.id]);
+      const [row] = await this.query<KycRow>(connection, "SELECT * FROM seller_kyc WHERE owner_id = $1", [ownerId]);
       return row ? this.record(connection, row) : null;
     }));
   }

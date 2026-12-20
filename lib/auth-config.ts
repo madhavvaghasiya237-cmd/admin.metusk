@@ -20,7 +20,7 @@ export const authDatabase = process.env.DATABASE_URL
   ? new Pool({ connectionString: process.env.DATABASE_URL, max: 5 })
   : new DatabaseSync(sqlitePath);
 if (authDatabase instanceof DatabaseSync) {
-  authDatabase.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
+  authDatabase.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
 }
 
 export const authOptions = {

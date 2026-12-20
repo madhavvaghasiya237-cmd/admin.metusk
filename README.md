@@ -18,6 +18,8 @@ npm run dev
 
 Open the printed local URL. The random local admin credentials are in the Git-ignored `.openai/local/admin-login.txt`. There is no hardcoded production account. Pages are bookmarkable with fragments such as `#products`, `#orders`, `#seller-earnings` and `#seller-payouts`.
 
+Local development uses Webpack to avoid a Turbopack Fast Refresh loop in this workspace. Recheck Turbopack after upgrading Next.js; production builds keep the default bundler.
+
 ## Included
 
 - Database catalogue, categories, versioned product editing and atomic CSV imports (500 products / 1 MB).
@@ -25,7 +27,8 @@ Open the printed local URL. The random local admin credentials are in the Git-ig
 - Persistent customers and notes, pending orders with server-owned prices and idempotent creation.
 - Razorpay order/capture/full-refund APIs, signed webhooks, durable reconciliation and integer-paise accounting.
 - Server-issued hashed/encrypted licence keys, packages, renew/revoke/verify/reveal APIs and protected downloads.
-- Separate seller directory/KYC queue, encrypted KYC/proofs and existing review workflow.
+- Seller profile and product pages with design previews, current prices, sales, orders, earnings, payouts, private KYC proofs and review history.
+- Customer details with purchase history in Overview and separate documents; previous Deals/Activity bookmarks open Overview.
 - Design ownership, append-only seller earnings/refund ledger, commission versions, common 15-calendar-day payout cycles and a persistent server worker.
 - Private design uploads, scanner quarantine/release and purchase/licence checks on customer downloads.
 - Database analytics for captures, refunds, orders, customers and authenticated activity, refreshing every 30 seconds.

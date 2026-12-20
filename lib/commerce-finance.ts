@@ -34,6 +34,26 @@ export class CommerceFinance {
       return {source:"database" as const,asOf:new Date().toISOString(),policy,nextCycle,operational:this.enabled&&this.store.gateway.configured,gatewayMode:this.store.gateway.mode,sellers:sellers.map(s=>({...s,ready:s.kyc_status==="approved"&&s.verified_kyc_version===s.kyc_version&&s.provider_status==="activated"&&!s.hold_reason&&!s.financial_hold&&s.gateway_key===(this.store.gateway.configured?this.store.gateway.identity:null),products:assignments.filter(a=>a.seller_id===s.id).map(a=>a.product_id),grossPaise:ledger.filter(e=>e.seller_id===s.id).reduce((n,e)=>n+e.gross_paise,0),availablePaise:ledger.filter(e=>e.seller_id===s.id&&!e.payout_id).reduce((n,e)=>n+(e.net_paise??0),0),unconfiguredSales:ledger.filter(e=>e.seller_id===s.id&&e.net_paise===null).length})),ledger,payouts};
     },true);
   }
+  async products(sellerId:string){
+    const [seller]=(await this.snapshot(identifier(sellerId,"seller"))).sellers;
+    if(!seller)throw new CommerceError("Seller not found.",404);
+    const rows=await this.store.db.run(c=>query<{id:string;name:string;category:string;price_paise:number;status:"Published"|"Draft";sales:number;description:string;created_at:string;preview_id:string|null}>(c,`
+      SELECT p.id,p.name,p.category,p.price_paise,p.status,p.created_at,COALESCE(s.sales,0) AS sales,COALESCE(seo.description,'') AS description,
+        (SELECT f.id FROM metusk_upload f WHERE f.product_id=p.id AND f.scan_status='clean' AND f.mime IN ('image/png','image/jpeg') ORDER BY f.created_at DESC,f.id LIMIT 1) AS preview_id
+      FROM metusk_catalog_product p JOIN metusk_product_seller owner ON owner.product_id=p.id
+      LEFT JOIN metusk_catalog_sales s ON s.product_id=p.id
+      LEFT JOIN metusk_catalog_seo seo ON seo.kind='product' AND seo.entity_id=p.id
+      WHERE owner.seller_id=$1 ORDER BY p.created_at DESC,p.id`,[seller.id]));
+    return {source:"database" as const,seller:{id:seller.id,name:seller.name,email:seller.email,storeName:seller.store_name,kycStatus:seller.kyc_status,demo:seller.email.endsWith("@demo.metusk.test")&&seller.store_name.endsWith("(Demo)")},products:rows.map(row=>({id:row.id,name:row.name,category:row.category,price:row.price_paise/100,status:row.status,sales:row.sales,description:row.description,createdAt:row.created_at,imageUrl:row.preview_id?`/api/admin/uploads/${row.preview_id}/preview`:null}))};
+  }
+  async detail(sellerId:string){
+    const finance=await this.snapshot(identifier(sellerId,"seller")),[seller]=finance.sellers;
+    if(!seller)throw new CommerceError("Seller not found.",404);
+    // shortcut: activity shows the latest 100 records; add pagination when older history is needed.
+    return this.store.db.run(async c=>({source:"database" as const,seller,policy:finance.policy,nextCycle:finance.nextCycle,operational:finance.operational,gatewayMode:finance.gatewayMode,ledger:finance.ledger,payouts:finance.payouts,
+      orders:await query<{id:string;product:string;customer:string;email:string;amount_paise:number;status:string;created_at:string}>(c,`SELECT o.id,o.product_name AS product,c.name AS customer,c.email,o.amount_paise,o.status,o.created_at FROM metusk_order o JOIN metusk_customer c ON c.id=o.customer_id WHERE o.seller_id=$1 ORDER BY o.created_at DESC,o.id`,[seller.id]),
+      activity:await query<{id:string;action:string;detail:string;created_at:string;actor:string}>(c,`SELECT a.id,a.action,CASE WHEN a.action='product.seller_assigned' THEN COALESCE(p.name,a.detail) ELSE a.detail END AS detail,a.created_at,COALESCE(u.name,a.actor_id) AS actor FROM metusk_commerce_audit a LEFT JOIN metusk_admin_user u ON u.id=a.actor_id LEFT JOIN metusk_catalog_product p ON p.id=a.target_id WHERE a.actor_id=$1 OR a.target_id=$1 OR a.target_id IN (SELECT product_id FROM metusk_product_seller WHERE seller_id=$1) ORDER BY a.created_at DESC,a.id LIMIT 100`,[seller.id])}));
+  }
   async savePolicy(value:unknown,actor:CommerceActor){
     const input=policyInput(value);
     await this.store.db.run(async c=>{

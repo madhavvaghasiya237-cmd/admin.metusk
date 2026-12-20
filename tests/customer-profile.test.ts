@@ -8,9 +8,10 @@ const now = new Date("2026-11-24T12:00:00Z");
 test("customer deep links preserve IDs and tabs and reject malformed locations", () => {
   assert.deepEqual(parseCustomerLocation("#customers/1/overview"), { id: "CUS-1001", tab: "overview" });
   const id = "CUS-e97916b4-dd07-42e2-aaaf-38c6a57c0b9e";
-  for (const tab of ["overview", "activity", "deals", "documents"]) {
+  for (const tab of ["overview", "documents"]) {
     assert.deepEqual(parseCustomerLocation(`#customers/${id}/${tab}`), { id, tab });
   }
+  for (const tab of ["activity", "deals"]) assert.deepEqual(parseCustomerLocation(`#customers/${id}/${tab}`), { id, tab: "overview" });
   for (const hash of ["#customers", "#customers/0/overview", "#customers/1/missing", "#customers/../../overview", "#customers/CUS-/overview", "#customers/1/overview/extra"]) assert.equal(parseCustomerLocation(hash), null);
 });
 

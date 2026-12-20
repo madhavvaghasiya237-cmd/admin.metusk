@@ -69,6 +69,11 @@ export function createKycHandlers(store: () => SellerKycStore, session: (request
     list: (request: Request) => respond(async () => {
       await actor(request, true);
       const url = new URL(request.url);
+      const ownerId = url.searchParams.get("ownerId");
+      if (ownerId !== null) {
+        if (!/^[\w-]{1,100}$/.test(ownerId)) throw new KycError("Choose a valid seller.");
+        return store().forOwner(ownerId);
+      }
       const status = url.searchParams.get("status") || "all";
       const page = url.searchParams.get("page") || "1";
       if (status !== "all" && !kycStatuses.includes(status as KycStatus) || !/^[1-9]\d{0,5}$/.test(page)) throw new KycError("Choose a valid status and page.");

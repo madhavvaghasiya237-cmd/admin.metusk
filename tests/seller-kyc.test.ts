@@ -213,6 +213,17 @@ test("admin queue counts, status filtering and pagination remain consistent", as
   assert.equal(response.status, 400);
 });
 
+test("seller detail KYC lookup is admin-only and returns only the selected seller's masked record", async () => {
+  const seller=actor(),record=await store.submit(seller,input,files);
+  const lookup=(ownerId:string)=>new Request(`${origin}/api/admin/seller-kyc?ownerId=${encodeURIComponent(ownerId)}`);
+  const response=await handlers(admin).list(lookup(seller.id)),body=await response.json();
+  assert.equal(response.status,200);assert.equal(body.id,record.id);assert.equal(body.email,seller.email);
+  assert.ok(!JSON.stringify(body).includes(input.pan));assert.ok(!JSON.stringify(body).includes(input.accountNumber));
+  assert.equal((await handlers(seller).list(lookup(seller.id))).status,403);assert.equal((await handlers(null).list(lookup(seller.id))).status,401);
+  assert.equal((await handlers(admin).list(lookup("../invalid"))).status,400);
+  assert.equal(await (await handlers(admin).list(lookup("missing"))).json(),null);
+});
+
 function decryptFolderFile(path: string, context: string) {
   const [format, iv, tag, body] = readFileSync(path, "utf8").split(".");
   assert.equal(format, "v1");

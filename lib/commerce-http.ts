@@ -41,9 +41,15 @@ export function createCommerceHandlers(options:{store:()=>CommerceStore;finance:
         if(route==="payments")return payments.snapshot();
         if(route==="licenses")return store.licenses();
         if(route==="seller-finance"||route==="sellers")return options.finance().snapshot();
+        if(path[0]==="sellers"&&path.length===2)return options.finance().detail(path[1]);
+        if(path[0]==="sellers"&&path.length===3&&path[2]==="products")return options.finance().products(path[1]);
         if(route==="analytics"){const params=new URL(request.url).searchParams,period=params.get("period")??"month",current=await commerceAnalytics(store,period);return params.get("comparison")==="1"?{...current,previous:await commerceAnalytics(store,period,new Date(Date.parse(current.start)-1))}:current;}
         if(path[0]==="products"&&path.length===3&&path[2]==="uploads")return {files:await options.uploads().list(path[1])};
         if(path[0]==="uploads"&&path.length===2)return download(path[1],user);
+        if(path[0]==="uploads"&&path.length===3&&path[2]==="preview"){
+          const {upload,bytes}=await options.uploads().preview(path[1],user);
+          return new Response(new Uint8Array(bytes),{headers:{...privateHeaders,"Content-Type":upload.mime,"Content-Length":String(bytes.length),"Content-Disposition":"inline","Content-Security-Policy":"default-src 'none'; sandbox"}});
+        }
       }
       if(method==="POST"&&path[0]==="products"&&path.length===3&&path[2]==="uploads")return upload(request,path[1],user);
       const input=await jsonBody(request);
