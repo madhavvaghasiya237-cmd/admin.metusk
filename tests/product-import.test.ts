@@ -1,7 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { initialProducts, isProduct, toCsv } from "../lib/data.ts";
-import { createImportedProducts, previewProductImport, productImportHeaders } from "../lib/product-import.ts";
+import { completeProductImport, createImportedProducts, createProductCsvTemplate, previewProductImport, productCsvHeaders, productImportHeaders } from "../lib/product-import.ts";
+
+import type { ProductImportProgress, ProductImportRow } from "../lib/product-import.ts";
+import { restoreAdminDemo, saveDemoCatalog } from "../lib/admin-demo.ts";
+import type { CatalogProduct } from "../lib/catalog.ts";
 
 const header = "name,category,price,status\r\n";
 
@@ -70,4 +74,75 @@ test("error reports escape formula-like names with the existing CSV protection",
   const [row] = previewProductImport(header + "=SUM(A1),Bad,invalid,Draft", []);
   const csv = toCsv([[row.line, ...row.values, row.errors.join(" ")]]);
   assert.match(csv, /"'=SUM\(A1\)"/);
+});
+
+test("CSV template contains the complete design fields and leaves generated codes blank", () => {
+  const template = createProductCsvTemplate(["Hotfix", "Embroidery"]);
+  const [row] = previewProductImport(template, []);
+  assert.equal(template.charCodeAt(0), 0xfeff);
+  assert.equal(row.errors.length, 0);
+  assert.equal(row.values.length, productCsvHeaders.length);
+  assert.equal(row.thumbnail, "design-001.jpg"); assert.equal(row.zipFile, "design-001.zip");
+  assert.deepEqual(row.values.slice(-2), ["", ""]);
+  const values = ["फूल, Royal", "hotfix", "799.25", "published", "125.50", "Short summary", "Full description\nCDR included", "floral, wedding", "STYLE-01", "Instant download", "PARENT-01", "front.JPG", "source.zip", "", ""];
+  const [filled] = previewProductImport(toCsv([productCsvHeaders, values]), []);
+  assert.deepEqual(filled.errors, []);
+  assert.deepEqual(filled.product?.details, { description: values[6], sku: "", fileFormats: "", software: "", dimensions: "", marginPrice: "125.50", shortDescription: values[5], keywords: values[7], styleCode: values[8], leadTime: values[9], parentSku: values[10] });
+  assert.equal(filled.product?.price, 799.25); assert.equal(filled.product?.status, "Published");
+  for (const [index, value, message] of [[4, "-1", /Margin price/], [4, "1.001", /Margin price/], [5, "x".repeat(501), /Short description/], [11, "one.jpg|two.jpg", /filename/], [11, "image.avif", /AVIF/], [11, "../image.jpg", /without folders/], [12, "source.cdr", /inside this archive/], [13, "manual", /generated/], [14, "manual", /generated/]] as const) {
+    const invalid = [...values]; invalid[index] = value;
+    assert.match(previewProductImport(toCsv([productCsvHeaders, invalid]), [])[0].errors.join(" "), message);
+  }
+});
+
+test("bulk file retry reuses created IDs, skips finished rows and publishes only after uploading", async () => {
+  const rows = previewProductImport(header + "One,Hotfix,1,Published\nTwo,Beads,2,Published", []);
+  const progress: ProductImportProgress = { uploaded: new Set(), published: new Set() };
+  let creates = 0, fail = true;
+  const uploads: string[] = [], published: string[] = [], counts: number[] = [];
+  const actions = {
+    create: async (input: ProductImportRow[]) => { creates++; assert.ok(input.every(row => row.product?.status === "Draft")); return input.map((row, index) => ({ ...row.product!, id: `id-${index}`, version: 1 } as CatalogProduct)); },
+    upload: async (id: string) => { uploads.push(id); if (id === "id-1" && fail) { fail = false; throw new Error("No storage"); } },
+    publish: async (product: CatalogProduct) => { assert.ok(progress.uploaded.has(product.id)); published.push(product.id); },
+    changed: (count: number) => counts.push(count),
+  };
+  await assert.rejects(completeProductImport(rows, [{}, {}], progress, actions), /Row 3.*Retry remaining/);
+  assert.equal(creates, 1); assert.deepEqual(published, ["id-0"]);
+  assert.equal(await completeProductImport(rows, [{}, {}], progress, actions), 2);
+  assert.equal(creates, 1); assert.deepEqual(uploads, ["id-0", "id-1", "id-1"]);
+  assert.deepEqual(published, ["id-0", "id-1"]); assert.equal(counts.at(-1), 2);
+  await completeProductImport(rows, [{}, {}], progress, actions);
+  assert.equal(uploads.length, 3); assert.equal(published.length, 2);
+});
+
+test("full CSV import keeps demo details and seller codes while staging files before publishing", async () => {
+  const sellers = [{ id: "seller-one", name: "Seller", storeName: "Seller designs" }];
+  let catalog = restoreAdminDemo();
+  const rows = previewProductImport(toCsv([productCsvHeaders, ["Full import", "Hotfix", "799.50", "Published", "125.25", "Brief", "Full description", "floral, wedding", "STYLE-1", "Instant", "PARENT-1", "front.jpg", "design.zip", "", ""]]), catalog.products).map(row => ({ ...row, product: { ...row.product!, sellerId: sellers[0].id } }));
+  const progress: ProductImportProgress = { uploaded: new Set(), published: new Set() };
+  await completeProductImport(rows, [{}], progress, {
+    create: async input => {
+      catalog = { ...catalog, ...saveDemoCatalog(catalog.products, catalog.categories, "/api/admin/products/import", { products: input.map(row => row.product) }, new Date(), catalog.categorySeo, sellers) };
+      return [catalog.products[0]];
+    },
+    upload: async id => { assert.equal(catalog.products.find(product => product.id === id)!.status, "Draft"); },
+    publish: async product => { catalog = { ...catalog, ...saveDemoCatalog(catalog.products, catalog.categories, `/api/admin/products/${product.id}`, { ...product, status: "Published" }, new Date(), catalog.categorySeo, sellers) }; },
+    changed: () => {},
+  });
+  const restored = restoreAdminDemo(JSON.parse(JSON.stringify(catalog))), saved = restored.products.find(product => product.name === "Full import")!;
+  assert.equal(saved.status, "Published"); assert.equal(saved.price, 799.5);
+  assert.equal(saved.details!.marginPrice, "125.25"); assert.equal(saved.details!.keywords, "floral, wedding");
+  assert.equal(saved.details!.sku, "SKU-D-seller-one-000001"); assert.equal(saved.details!.description, "Full description");
+});
+
+test("Excel separator hints round-trip CSV without becoming product headers or changing file row numbers", () => {
+  const template = createProductCsvTemplate(["Hotfix"]);
+  assert.ok(template.startsWith("\uFEFFsep=,\r\n"));
+  const [row] = previewProductImport(template, []);
+  assert.equal(row.line, 3); assert.deepEqual(row.errors, []);
+  const semicolon = '\uFEFFsep=;\r\nname;category;price;status\r\n"Floral; wedding";Hotfix;799.50;Draft';
+  const [semicolonRow] = previewProductImport(semicolon, []);
+  assert.equal(semicolonRow.product?.name, "Floral; wedding"); assert.equal(semicolonRow.line, 3);
+  assert.equal(previewProductImport('sep=,\nname,category,price\n"First\nSecond",Hotfix,1', [])[0].product?.name, "First\nSecond");
+  assert.throws(() => previewProductImport('sep=|\nname|category|price\nA|Hotfix|1', []), /template columns/);
 });

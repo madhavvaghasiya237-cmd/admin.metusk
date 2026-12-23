@@ -50,6 +50,8 @@ export class CommerceStore {
         `CREATE TABLE IF NOT EXISTS metusk_product_seller(product_id TEXT PRIMARY KEY REFERENCES metusk_catalog_product(id),seller_id TEXT NOT NULL REFERENCES metusk_seller(id))`,
         `CREATE TABLE IF NOT EXISTS metusk_payout_policy(id TEXT PRIMARY KEY,commission_bps INTEGER NOT NULL CHECK(commission_bps BETWEEN 0 AND 10000),anchor_local TEXT NOT NULL,timezone TEXT NOT NULL,enabled INTEGER NOT NULL CHECK(enabled IN(0,1)),created_at TEXT NOT NULL)`,
         `CREATE TABLE IF NOT EXISTS metusk_order(id TEXT PRIMARY KEY,customer_id TEXT NOT NULL REFERENCES metusk_customer(id),product_id TEXT NOT NULL REFERENCES metusk_catalog_product(id),product_name TEXT NOT NULL,amount_paise INTEGER NOT NULL CHECK(amount_paise BETWEEN 100 AND 100000000),status TEXT NOT NULL CHECK(status IN('Pending','Paid','Refunded')),seller_id TEXT REFERENCES metusk_seller(id),commission_bps INTEGER,policy_id TEXT REFERENCES metusk_payout_policy(id),package_id TEXT NOT NULL REFERENCES metusk_license_package(id),validity_days INTEGER NOT NULL,created_at TEXT NOT NULL,paid_at TEXT,request_key TEXT NOT NULL UNIQUE)`,
+        `CREATE TABLE IF NOT EXISTS metusk_checkout_event(id TEXT PRIMARY KEY,customer_id TEXT NOT NULL REFERENCES metusk_customer(id),cart_id TEXT NOT NULL,order_id TEXT REFERENCES metusk_order(id),product_id TEXT REFERENCES metusk_catalog_product(id),product_name TEXT,kind TEXT NOT NULL,created_at TEXT NOT NULL,request_id TEXT NOT NULL,source TEXT NOT NULL,UNIQUE(customer_id,request_id))`,
+        "CREATE INDEX IF NOT EXISTS metusk_checkout_event_cart ON metusk_checkout_event(customer_id,cart_id,created_at)",
         `CREATE TABLE IF NOT EXISTS metusk_payment(id TEXT PRIMARY KEY,order_id TEXT NOT NULL UNIQUE REFERENCES metusk_order(id),provider_order_id TEXT UNIQUE,provider_payment_id TEXT UNIQUE,gateway_key TEXT,status TEXT NOT NULL CHECK(status IN('pending','paid','refunded','failed')),method TEXT NOT NULL,operation TEXT NOT NULL DEFAULT 'idle',refund_id TEXT UNIQUE,refund_reason TEXT NOT NULL DEFAULT '',created_at TEXT NOT NULL,updated_at TEXT NOT NULL,paid_at TEXT,refunded_at TEXT)`,
         `CREATE TABLE IF NOT EXISTS metusk_refund(id TEXT PRIMARY KEY,payment_id TEXT NOT NULL REFERENCES metusk_payment(id),amount_paise INTEGER NOT NULL CHECK(amount_paise>0),reason TEXT NOT NULL,created_at TEXT NOT NULL)`,
         `CREATE TABLE IF NOT EXISTS metusk_refund_attempt(id TEXT PRIMARY KEY,payment_id TEXT NOT NULL REFERENCES metusk_payment(id),reason TEXT NOT NULL,provider_id TEXT UNIQUE,state TEXT NOT NULL CHECK(state IN('pending','processed','failed')),created_at TEXT NOT NULL)`,
@@ -63,6 +65,8 @@ export class CommerceStore {
         `CREATE TABLE IF NOT EXISTS metusk_commerce_request(id TEXT NOT NULL,actor_id TEXT NOT NULL,action TEXT NOT NULL,body_hash TEXT NOT NULL,created_at TEXT NOT NULL,PRIMARY KEY(id,actor_id))`,
         `CREATE TABLE IF NOT EXISTS metusk_webhook(id TEXT PRIMARY KEY,event_type TEXT NOT NULL,body_hash TEXT NOT NULL,created_at TEXT NOT NULL)`,
         `CREATE TABLE IF NOT EXISTS metusk_upload(id TEXT PRIMARY KEY,product_id TEXT NOT NULL REFERENCES metusk_catalog_product(id),owner_id TEXT NOT NULL,name TEXT NOT NULL,mime TEXT NOT NULL,size INTEGER NOT NULL,sha256 TEXT NOT NULL,scan_status TEXT NOT NULL CHECK(scan_status IN('clean','quarantined')),created_at TEXT NOT NULL)`,
+        `CREATE TABLE IF NOT EXISTS metusk_product_cover(product_id TEXT PRIMARY KEY REFERENCES metusk_catalog_product(id),upload_id TEXT NOT NULL REFERENCES metusk_upload(id))`,
+        `CREATE TABLE IF NOT EXISTS metusk_product_image_removal(upload_id TEXT PRIMARY KEY REFERENCES metusk_upload(id),removed_at TEXT NOT NULL)`,
         "CREATE INDEX IF NOT EXISTS metusk_order_customer ON metusk_order(customer_id,created_at)",
         "CREATE INDEX IF NOT EXISTS metusk_earning_seller ON metusk_earning(seller_id,created_at)",
         "CREATE INDEX IF NOT EXISTS metusk_payout_state ON metusk_payout(state,cycle_at)",
@@ -139,11 +143,20 @@ export class CommerceStore {
       if (!product) throw new CommerceError("Choose a published product.");
       if (product.price_paise < 100) throw new CommerceError("Paid checkout requires a product priced at least INR 1.");
       const [pack] = await query<{id:string;validity_days:number}>(c,"SELECT id,validity_days FROM metusk_license_package WHERE is_default=1 AND active=1"); if (!pack) throw new CommerceError("Configure an active default licence package.",409);
+      const cartId = input.cartId === undefined ? null : identifier(input.cartId,"cart ID");
+      if (cartId) {
+        const [cart] = await query(c,"SELECT id FROM metusk_checkout_event WHERE customer_id=$1 AND cart_id=$2 AND product_id=$3 AND kind='cart_added'",[customer,cartId,productId]);
+        if (!cart) throw new CommerceError("Cart design not found for this customer.",404);
+      }
       const policy = await this.currentPolicy(c), now = new Date().toISOString(), id = `ORD-${randomUUID()}`;
       if (product.seller_id && !policy) throw new CommerceError("Configure the seller commission policy before accepting seller orders.",409);
       await query(c,`INSERT INTO metusk_order(id,customer_id,product_id,product_name,amount_paise,status,seller_id,commission_bps,policy_id,package_id,validity_days,created_at,request_key) VALUES($1,$2,$3,$4,$5,'Pending',$6,$7,$8,$9,$10,$11,$12)`,[id,customer,productId,product.name,product.price_paise,product.seller_id,policy?.commissionBps??null,policy?.id??null,pack.id,pack.validity_days,now,requestKey]);
       await query(c,"INSERT INTO metusk_payment(id,order_id,status,method,created_at,updated_at) VALUES($1,$2,'pending','Not paid',$3,$3)",[`PAY-${randomUUID()}`,id,now]);
       await this.audit(c,actor.id,"order.created",id);
+      if (customerId || cartId) {
+        await this.audit(c, actor.id, "checkout.started", id);
+        await query(c,"INSERT INTO metusk_checkout_event(id,customer_id,cart_id,order_id,product_id,product_name,kind,created_at,request_id,source) VALUES($1,$2,$3,$4,$5,$6,'checkout_started',$7,$8,'storefront')",[randomUUID(),customer,cartId??id,id,productId,product.name,now,`order-${id}`]);
+      }
       return (await query<OrderRow>(c,"SELECT * FROM metusk_order WHERE id=$1",[id]))[0];
     },true);
   }

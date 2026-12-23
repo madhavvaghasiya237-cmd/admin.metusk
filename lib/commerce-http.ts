@@ -1,3 +1,5 @@
+import { checkoutDetail, recordCheckoutEvent } from "./checkout-journey.ts";
+import { unfinishedCheckouts, suppressCheckout } from "./unfinished-checkouts.ts";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { CommerceError, object, text } from "./commerce.ts";
 import type { CommerceActor } from "./commerce.ts";
@@ -9,6 +11,7 @@ import { CommercePayments } from "./commerce-payments.ts";
 import { commerceAnalytics } from "./commerce-analytics.ts";
 import { verifySignature } from "./razorpay.ts";
 import { query } from "./commerce-db.ts";
+import { convertProductImage } from "./product-image-convert.ts";
 
 const privateHeaders={"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer"};
 export async function boundedBytes(request:Request,limit:number){
@@ -34,7 +37,15 @@ export function createCommerceHandlers(options:{store:()=>CommerceStore;finance:
   return {
     admin:(request:Request,path:string[])=>respond(async()=>{
       const user=await actor(request,true),store=options.store(),payments=new CommercePayments(store),route=path.join("/"),method=request.method;
+      if(method==="POST"&&route==="images/prepare"){
+        let name:string;try{name=decodeURIComponent(request.headers.get("x-file-name")??"");}catch{throw new CommerceError("Send a valid filename.");}
+        name=text(name,"filename",150);if(/[\\/<>:"|?*]/.test(name))throw new CommerceError("Use a filename without path or special characters.");
+        const result=await convertProductImage(await boundedBytes(request,uploadLimit),name,request.headers.get("content-type")?.split(";")[0]??"");
+        return new Response(result.bytes,{headers:{...privateHeaders,"Content-Type":result.mime,"X-Content-Type-Options":"nosniff"}});
+      }
       if(method==="GET"){
+        if(route==="unfinished-checkouts")return unfinishedCheckouts(store);
+        if(path[0]==="unfinished-checkouts"&&path.length===2)return checkoutDetail(store,path[1]);
         if(route==="workspace")return {source:"database",customers:await store.customers(),licenses:await store.licenses(),csrfToken:token(user),gateway:{configured:store.gateway.configured,mode:store.gateway.mode}};
         if(route==="customers"||route==="orders")return store.customers();
         if(path[0]==="customers"&&path.length===2)return store.customerProfile(path[1]);
@@ -55,6 +66,8 @@ export function createCommerceHandlers(options:{store:()=>CommerceStore;finance:
       const input=await jsonBody(request);
       if(method==="PATCH"&&path[0]==="customers"&&path.length===2)return store.saveProfile(path[1],input,user);
       if(method==="POST"){
+        if(path[0]==="products"&&path.length===4&&path[2]==="images"&&path[3]==="remove")return options.uploads().removeImages(path[1],input.names,user);
+        if(path[0]==="unfinished-checkouts"&&path.length===3&&path[2]==="suppression"){csrf(request,user);return suppressCheckout(store,path[1],input.suppressed,user);}
         if(route==="customers"){const id=await store.createCustomer(input,user);return {id,data:await store.customers()};}
         if(route==="orders"){const order=await store.createOrder(input,user);return {order,data:await store.customers()};}
         if(path[0]==="orders"&&path.length===3&&path[2]==="checkout")return payments.checkout(path[1],user);
@@ -82,6 +95,7 @@ export function createCommerceHandlers(options:{store:()=>CommerceStore;finance:
       }
       if(request.method==="POST"){
         const input=await jsonBody(request);
+        if(route==="checkout-events")return recordCheckoutEvent(store,customerId,input);
         if(route==="orders")return {order:await store.createOrder(input,user,customerId)};
         if(path[0]==="orders"&&path.length===3&&path[2]==="checkout")return new CommercePayments(store).checkout(path[1],user,customerId);
         if(route==="licenses/verify")return store.verifyLicense(input,customerId);

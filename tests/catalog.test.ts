@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CatalogStore } from "../lib/catalog-store.ts";
-import { CatalogError, isCatalogSnapshot, catalogSeo, seoSlug } from "../lib/catalog.ts";
+import { CatalogError, isCatalogSnapshot, catalogSeo, seoSlug, generatedProductSku } from "../lib/catalog.ts";
 import { createCatalogHandlers } from "../lib/catalog-http.ts";
 import { previewProductImport } from "../lib/product-import.ts";
 
@@ -80,6 +80,53 @@ test("SEO defaults use readable unique slugs and ordinary edits preserve saved S
   assert.equal(catalogSeo({ description: "First line\nSecond line" }, "Design").description, "First line Second line");
   await store.create([{ ...product, name: "Floral  design\ncollection" }], admin.id);
   assert.equal(isCatalogSnapshot(await store.snapshot()), true);
+});
+
+test("design information persists and generated SKUs cannot be overwritten by edits", async () => {
+  const details = { description: "Floral design\nIncludes editable source files.", sku: "HF-001", fileFormats: "DST, EMB, PDF", software: "Wilcom", dimensions: "200 × 280 mm" };
+  await store.create([{ ...product, details }, { ...product, name: "Another design" }], admin.id);
+  const saved = (await store.snapshot()).products.find(row => row.name === product.name)!;
+  const storedDetails = { ...details, sku: saved.details!.sku, designNumber: saved.details!.designNumber };
+  assert.deepEqual(saved.details, storedDetails);
+  await store.update(saved.id, { ...product, status: "Published", version: saved.version }, admin.id);
+  await store.migrate();
+  const before = await store.snapshot();
+  assert.equal(isCatalogSnapshot(before), true);
+  assert.deepEqual(before.products.find(row => row.id === saved.id)!.details, storedDetails);
+  const other = before.products.find(row => row.id !== saved.id)!;
+  await store.update(other.id, { ...other, details: { ...details, sku: saved.id } }, admin.id);
+  const after = await store.snapshot();
+  assert.equal(after.products.find(row => row.id === other.id)!.details!.sku, other.details!.sku);
+  for (const invalid of [null, [], { description: "x".repeat(5001) }, { sku: "x".repeat(101) }, { fileFormats: 42 }, { dimensions: "bad\u0000size" }]) {
+    assert.equal((await handlers().create(request({ ...product, name: "Invalid metadata", details: invalid }))).status, 400);
+  }
+  assert.deepEqual(await store.snapshot(), after);
+  assert.equal(isCatalogSnapshot({ ...before, products: [{ ...saved, details: { ...details, description: 12 } }] }), false);
+});
+
+test("automatic SKUs avoid existing codes without exceeding the validated size", () => {
+  const used = new Set(["mt-1001"]);
+  assert.equal(generatedProductSku("MT-1001", used), "MT-1001-2");
+  assert.equal(generatedProductSku("MT-1001", used), "MT-1001-3");
+  const longId = "a".repeat(100), codes = new Set([longId]);
+  assert.equal(generatedProductSku(longId, codes).length, 100);
+});
+
+test("SKU migration preserves legacy codes and fills missing codes without changing other design data", async () => {
+  await store.create([product], admin.id);
+  const saved = (await store.snapshot()).products[0];
+  const details = { ...saved.details!, sku: "LEGACY-001", description: "Keep this description" };
+  database.prepare("UPDATE metusk_catalog_details SET details=?,sku_key=? WHERE product_id=?").run(JSON.stringify(details), "legacy-001", saved.id);
+  await store.migrate();
+  assert.deepEqual((await store.snapshot()).products[0].details, details);
+  await store.update(saved.id, { ...saved, details: { ...details, sku: "forged-code" } }, admin.id);
+  assert.equal((await store.snapshot()).products[0].details!.sku, "LEGACY-001");
+  database.prepare("UPDATE metusk_catalog_details SET details=?,sku_key='' WHERE product_id=?").run(JSON.stringify({ ...details, sku: "" }), saved.id);
+  await store.migrate();
+  const restored = (await store.snapshot()).products[0];
+  assert.equal(restored.details!.sku, saved.id);
+  assert.equal(restored.details!.description, details.description);
+  assert.equal(restored.price, saved.price);
 });
 
 test("invalid SEO and duplicate slugs cannot partially change product data", async () => {
@@ -233,4 +280,26 @@ test("response validation rejects malformed records, duplicate IDs and browser-d
   for (const change of [{ price: -1 }, { version: 0 }, { category: "missing" }, { status: "unknown" }, { createdAt: "invalid" }, { color: "url(javascript:bad)" }]) {
     assert.equal(isCatalogSnapshot({ ...snapshot, products: [{ ...snapshot.products[0], ...change }] }), false);
   }
+});
+
+test("seller account generates sequential design numbers and SKUs, with ownership and codes preserved on edit", async () => {
+  for (const id of ["seller-one", "seller-two"]) database.prepare("INSERT INTO metusk_seller(id,name,email,store_name,updated_at) VALUES(?,?,?,?,?)").run(id, id, `${id}@example.test`, id, new Date().toISOString());
+  const details = { shortDescription: "Quick summary", description: "CDR source", keywords: "floral, hotfix", styleCode: "STYLE-01", leadTime: "Instant download", parentSku: "PARENT-1", marginPrice: "12.25", sku: "forged", designNumber: "forged" };
+  await store.create([{ ...product, name: "First", sellerId: "seller-one", details }, { ...product, name: "Second", sellerId: "seller-one", details }, { ...product, name: "Third", sellerId: "seller-two", details }], admin.id);
+  let saved = await store.snapshot();
+  const first = saved.products.find(row => row.name === "First")!, second = saved.products.find(row => row.name === "Second")!, third = saved.products.find(row => row.name === "Third")!;
+  assert.equal(first.details!.designNumber, "D-seller-one-000001"); assert.equal(first.details!.sku, "SKU-D-seller-one-000001");
+  assert.equal(second.details!.designNumber, "D-seller-one-000002"); assert.equal(third.details!.designNumber, "D-seller-two-000001");
+  assert.equal(first.sellerId, "seller-one");
+  for (const [key, value] of Object.entries(details).filter(([key]) => !["sku", "designNumber"].includes(key))) assert.equal(first.details![key as keyof typeof first.details], value);
+  await store.update(first.id, { ...first, details: { ...details, sku: "replacement", designNumber: "replacement" } }, admin.id);
+  saved = await store.snapshot();
+  assert.equal(saved.products.find(row => row.id === first.id)!.details!.sku, first.details!.sku);
+  assert.equal(saved.products.find(row => row.id === first.id)!.details!.designNumber, first.details!.designNumber);
+  await assert.rejects(store.update(first.id, { ...first, version: first.version + 1, sellerId: "seller-two" }, admin.id), /ownership/);
+  const before = await store.snapshot();
+  await assert.rejects(store.create([{ ...product, name: "Unknown seller", sellerId: "missing" }], admin.id), /Seller account not found/);
+  assert.deepEqual(await store.snapshot(), before);
+  for (const invalid of [{ marginPrice: "-1" }, { marginPrice: "1.001" }, { marginPrice: 12 }, { keywords: "x".repeat(1001) }, { styleCode: "x".repeat(101) }]) await assert.rejects(store.create([{ ...product, details: invalid }], admin.id));
+  await store.migrate(); assert.deepEqual(await store.snapshot(), before);
 });

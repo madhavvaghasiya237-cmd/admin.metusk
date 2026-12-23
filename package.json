@@ -17,15 +17,20 @@
     "auth:approve": "node --experimental-strip-types scripts/auth-setup.ts --approve",
     "kyc:setup": "node --experimental-strip-types scripts/kyc-setup.ts"
   },
-  "engines": { "node": ">=24.15.0" },
+  "engines": {
+    "node": ">=24.15.0"
+  },
   "dependencies": {
     "better-auth": "1.7.28",
+    "exceljs": "4.4.0",
+    "fflate": "0.8.4",
     "lucide-react": "1.66.0",
     "next": "16.4.6",
     "pg": "8.23.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "recharts": "3.11.1",
+    "saxes": "5.0.1",
     "server-only": "0.0.1"
   },
   "devDependencies": {
@@ -34,5 +39,14 @@
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
     "typescript": "7.0.2"
+  },
+  "overrides": {
+    "exceljs": {
+      "unzipper": "0.12.5",
+      "uuid": "11.1.1"
+    },
+    "sharp": {
+      "semver": "7.8.6"
+    }
   }
 }

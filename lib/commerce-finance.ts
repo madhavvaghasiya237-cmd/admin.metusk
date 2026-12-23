@@ -39,7 +39,7 @@ export class CommerceFinance {
     if(!seller)throw new CommerceError("Seller not found.",404);
     const rows=await this.store.db.run(c=>query<{id:string;name:string;category:string;price_paise:number;status:"Published"|"Draft";sales:number;description:string;created_at:string;preview_id:string|null}>(c,`
       SELECT p.id,p.name,p.category,p.price_paise,p.status,p.created_at,COALESCE(s.sales,0) AS sales,COALESCE(seo.description,'') AS description,
-        (SELECT f.id FROM metusk_upload f WHERE f.product_id=p.id AND f.scan_status='clean' AND f.mime IN ('image/png','image/jpeg') ORDER BY f.created_at DESC,f.id LIMIT 1) AS preview_id
+        (SELECT f.id FROM metusk_upload f WHERE f.product_id=p.id AND f.scan_status='clean' AND f.mime LIKE 'image/%' AND f.mime<>'image/avif' AND NOT EXISTS(SELECT 1 FROM metusk_product_image_removal r WHERE r.upload_id=f.id) ORDER BY CASE WHEN f.id=(SELECT upload_id FROM metusk_product_cover WHERE product_id=p.id) THEN 0 ELSE 1 END,f.created_at DESC,f.id LIMIT 1) AS preview_id
       FROM metusk_catalog_product p JOIN metusk_product_seller owner ON owner.product_id=p.id
       LEFT JOIN metusk_catalog_sales s ON s.product_id=p.id
       LEFT JOIN metusk_catalog_seo seo ON seo.kind='product' AND seo.entity_id=p.id

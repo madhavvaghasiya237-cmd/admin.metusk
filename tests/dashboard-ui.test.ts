@@ -145,9 +145,32 @@ test("header language selector keeps only English after Hindi and Gujarati are r
 test("admin shell keeps its navigation and original sales dashboard instead of a payment-card replacement",()=>{
   const component=componentModule(resolve("app/admin-workspace.tsx")).default;
   const html=renderToStaticMarkup(React.createElement(component as import("react").ComponentType<Record<string,unknown>>,{user:{name:"Owner",email:"owner@example.test"}}));
-  for(const link of["#products","#orders","#customers","#customer-dashboard","#seller-kyc","#all-sellers","#licenses","#payment-transactions","#analytics","#settings"])assert.ok(html.includes(`href="${link}"`),link);
+  for(const link of["#categories","#products","#orders","#customers","#customer-dashboard","#seller-kyc","#all-sellers","#licenses","#payment-transactions","#analytics","#settings"])assert.ok(html.includes(`href="${link}"`),link);
+  assert.ok(html.indexOf('href="#categories"')<html.indexOf('href="#products"'));
   for(const label of["Hey, Owner","Revenue &amp; Orders","Top Selling Categories","Average Order Value","Customer Segmentation","Traffic Analysis","Top Performing Campaigns"])assert.ok(html.includes(label),label);
   assert.ok(html.includes("Seller Settings"));assert.ok(!html.includes("Edit Order"));assert.ok(!html.includes("New Order"));assert.ok(html.includes('aria-label="Language"'));assert.ok(!html.includes("flag-stripes"));assert.ok(!html.includes("NaN"));
+});
+
+test("bulk products downloads CSV with product fields, automatic codes and ZIP instructions",()=>{
+  const component=componentModule(resolve("app/bulk-products.tsx")).default;
+  const html=renderToStaticMarkup(React.createElement(component as import("react").ComponentType<Record<string,unknown>>,{products:[],categories:["Hotfix"],onBack:()=>{},onImport:async()=>0}));
+  assert.ok(html.includes("Download CSV template"));assert.ok(html.includes("Download Excel template"));assert.ok(html.includes("Choose Excel or CSV file"));assert.ok(html.includes("Upload file"));
+  assert.ok(html.includes("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"));assert.ok(html.includes(".csv,text/csv"));
+  for(const field of ["design_name", "sell_price", "margin_price", "short_description", "description", "keywords", "style_code", "lead_time", "parent_sku", "design_number", "sku", "zip_file", "thumbnail"]) assert.ok(html.includes(field), field);
+  assert.ok(html.includes("only one" ) || html.includes("one image filename"));
+});
+
+test("All Categories counts saved designs by status and includes empty categories with useful actions",()=>{
+  const component=componentModule(resolve("app/categories.tsx")).default;
+  const products=[{id:"one",name:"One",category:"Hotfix",status:"Published"},{id:"two",name:"Two",category:"Hotfix",status:"Draft"},{id:"three",name:"Three",category:"Beads",status:"Draft"}];
+  const props={categories:["Hotfix","Beads","Embroidery"],products,seo:{},saving:false,onAdd:()=>{},onSeo:()=>{},onProducts:()=>{}};
+  const html=renderToStaticMarkup(React.createElement(component as import("react").ComponentType<typeof props>,props));
+  assert.ok(html.includes("All Categories"));assert.ok(html.includes('aria-label="Search categories"'));assert.ok(html.includes("Add category"));
+  const rows=html.split("<tbody>")[1].split("</tbody>")[0].match(/<tr>[\s\S]*?<\/tr>/g)!;
+  assert.equal(rows.length,3);
+  assert.match(rows.find(row=>row.includes(">Hotfix</button>"))!,/>2<\/td><td>1<\/td><td>1<\/td>/);
+  assert.match(rows.find(row=>row.includes(">Embroidery</button>"))!,/>0<\/td><td>0<\/td><td>0<\/td>/);
+  assert.ok(html.includes('aria-label="View products in Hotfix"'));assert.ok(html.includes('aria-label="Edit SEO for Hotfix"'));
 });
 
 test("seller product pages show previews, current prices and sales without a dialog",()=>{
@@ -158,6 +181,44 @@ test("seller product pages show previews, current prices and sales without a dia
   assert.ok(html.includes('role="img"'));assert.ok(html.includes('#sellers/seller-one/overview'));assert.ok(!html.includes('<dialog'));assert.ok(!/NaN|undefined/.test(html));
   const empty=renderToStaticMarkup(React.createElement(SellerProductsContent as import("react").ComponentType<Record<string,unknown>>,{data:{...data,products:[]},onBack:()=>{},onRefresh:()=>{}}));
   assert.ok(empty.includes("No uploaded designs yet"));
+});
+
+test("notifications distinguish successful and failed actions with matching icons and announcements",()=>{
+  const component=componentModule(resolve("app/toast.tsx")).default;
+  for(const tone of ["success","error"] as const){
+    const props={message:tone === "error" ? "Could not save the product." : "Product updated.",tone,onDismiss:()=>{}};
+    const html=renderToStaticMarkup(React.createElement(component as import("react").ComponentType<typeof props>,props));
+    assert.ok(html.includes(`class="toast ${tone}"`));assert.ok(html.includes(`role="${tone === "error" ? "alert" : "status"}"`));
+    assert.ok(html.includes(tone === "error" ? "lucide-circle-alert" : "lucide-check"));assert.ok(html.includes(props.message));
+    assert.ok(html.includes('aria-atomic="true"'));assert.ok(html.includes('aria-label="Dismiss notification"'));
+    assert.equal(html.includes("lucide-circle-alert"),tone === "error");
+  }
+});
+
+test("product details use the filled editable product form with fixed commission and an automatic SKU",()=>{
+  const component=componentModule(resolve("app/product-form.tsx")).default;
+  const product={id:"MT-1001",name:"Floral <Design>",category:"Hotfix",price:799,status:"Published",sales:225,color:"blue",version:1,createdAt:now,updatedAt:now,details:{description:"Editable design description",sku:"MT-1001",fileFormats:"DST, EMB",software:"Wilcom",dimensions:"200 × 280 mm"}};
+  const props={product,categories:["Hotfix","Embroidery"],ready:true,onBack:()=>{},onSave:async()=>{},saving:false,error:""};
+  const html=renderToStaticMarkup(React.createElement(component as import("react").ComponentType<typeof props>,props));
+  for(const text of["Product Details","Floral &lt;Design&gt;","MT-1001","Editable design description","DST, EMB","Wilcom","200 × 280 mm","Save changes"])assert.ok(html.includes(text),text);
+  assert.ok(html.includes('name="price"'));assert.ok(html.includes('value="799"'));assert.ok(html.includes('value="20%"'));assert.ok(html.includes('aria-label="Fixed commission"'));
+  assert.ok(html.includes('name="sku"'));assert.ok(html.includes('aria-readonly="true"'));assert.ok(html.includes('<h2>SEO</h2>'));assert.ok(!html.includes("Search engine optimization"));
+  assert.ok(html.includes('role="switch"'));assert.ok(html.includes('aria-checked="true"'));assert.ok(!html.includes("<dialog"));
+  const draft=renderToStaticMarkup(React.createElement(component as import("react").ComponentType<Record<string,unknown>>,{...props,product:{...product,status:"Draft"},saving:true}));
+  assert.ok(draft.includes('aria-checked="false"'));assert.ok(draft.includes('disabled=""'));assert.ok(draft.includes(">Draft</span>"));
+  const saveButton=draft.match(/<button[^>]*form="product-editor-form"[\s\S]*?<\/button>/)![0];
+  assert.ok(saveButton.includes('aria-busy="true"'));assert.ok(saveButton.includes('disabled=""'));assert.match(saveButton, /<svg[^>]*class="[^"]*product-save-spinner/);assert.ok(saveButton.includes("Updating product…"));
+});
+
+test("product editor uses the admin theme with digital design fields, files and INR-only pricing",()=>{
+  const component=componentModule(resolve("app/product-form.tsx")).default;
+  const props={product:null,categories:["Hotfix","Embroidery"],ready:true,saving:false,error:"",onBack:()=>{},onSave:async()=>{}};
+  const html=renderToStaticMarkup(React.createElement(component as import("react").ComponentType<typeof props>,props));
+  for(const label of["Add Product","Media","Design information","Design specifications","Import Design File","SEO","Selling price","Indian rupees (INR)","Publishing","Design category"])assert.ok(html.includes(label),label);
+  for(const field of["name","description","sku","fileFormats","software","dimensions","price","category","status"])assert.ok(html.includes(`name="${field}"`),field);
+  assert.ok(html.includes('form="product-editor-form"'));assert.ok(html.includes('aria-label="Choose product ZIP file"'));assert.ok(html.includes('aria-label="Choose product preview images"'));
+  assert.ok(!html.includes("first TIFF page"));assert.ok(html.includes(".webp,.bmp,.svg,.tif,.tiff"));assert.ok(!html.includes(".gif"));assert.ok(!html.includes(".ico"));assert.ok(!html.includes("accept=\"image/*\""));
+  assert.ok(html.includes('role="switch"'));assert.ok(html.includes('aria-checked="false"'));assert.ok(!html.includes("<dialog"));assert.ok(!/USD|Selling Price \(USD\)/.test(html));
 });
 
 test("seller profile has identity, masked bank details, financial records and seller-only sections",()=>{

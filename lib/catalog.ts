@@ -1,9 +1,44 @@
 import type { Product } from "./data.ts";
 
 export type CatalogSeo = { title: string; description: string; slug: string; imageAlt: string };
+export type CatalogDetails = { description: string; sku: string; fileFormats: string; software: string; dimensions: string; designNumber?: string; shortDescription?: string; keywords?: string; styleCode?: string; leadTime?: string; parentSku?: string; marginPrice?: string };
+export type CatalogSeller = { id: string; name: string; storeName: string };
+export const productCommissionPercent = 20;
 export type CategorySeo = Record<string, CatalogSeo & { version: number }>;
-export type CatalogProduct = Product & { version: number; createdAt: string; updatedAt: string; seo?: CatalogSeo };
+export type CatalogProduct = Product & { version: number; createdAt: string; updatedAt: string; seo?: CatalogSeo; details?: CatalogDetails; sellerId?: string };
 export type CatalogSnapshot = { source: "database"; products: CatalogProduct[]; categories: string[]; categorySeo: CategorySeo };
+
+export function parseProductDetailsLocation(hash: string) {
+  return /^#products\/([\w-]{1,100})$/.exec(hash)?.[1] ?? null;
+}
+
+export function generatedProductSku(id: string, used: Set<string>) {
+  let sku = id;
+  for (let suffix = 2; used.has(sku.toLowerCase()); suffix++) {
+    const ending = `-${suffix}`;
+    sku = `${id.slice(0, 100 - ending.length)}${ending}`;
+  }
+  used.add(sku.toLowerCase());
+  return sku;
+}
+
+export function generatedDesignCodes(sellerId: string, usedSkus: Set<string>, usedNumbers: Set<string>) {
+  const prefix = `D-${sellerId.slice(0, 72)}-`;
+  let sequence = 1;
+  for (const code of usedNumbers) {
+    if (code.startsWith(prefix.toLowerCase())) {
+      const number = Number(code.slice(prefix.length));
+      if (Number.isSafeInteger(number) && number >= sequence) sequence = number + 1;
+    }
+  }
+  let designNumber: string, sku: string;
+  do {
+    designNumber = `${prefix}${String(sequence++).padStart(6, "0")}`;
+    sku = `SKU-${designNumber}`;
+  } while (usedNumbers.has(designNumber.toLowerCase()) || usedSkus.has(sku.toLowerCase()));
+  usedNumbers.add(designNumber.toLowerCase()); usedSkus.add(sku.toLowerCase());
+  return { designNumber, sku };
+}
 
 export class CatalogError extends Error {
   status: number;
@@ -15,6 +50,26 @@ export function catalogName(value: unknown, label: string, maximum: number) {
     throw new CatalogError(`Enter a ${label} of 1–${maximum} characters.`);
   }
   return value.trim();
+}
+
+export function catalogDetails(value: unknown = {}): CatalogDetails {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new CatalogError("Enter valid design information.");
+  const input = value as Record<string, unknown>;
+  function text(key: string, label: string, maximum: number) {
+    const value = input[key] ?? "";
+    if (typeof value !== "string" || value.trim().length > maximum || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value)) throw new CatalogError(`${label} must be text of up to ${maximum} characters.`);
+    return value.trim();
+  }
+  const details: CatalogDetails = { description: text("description", "Description", 5000), sku: text("sku", "Design code", 100), fileFormats: text("fileFormats", "File formats", 200), software: text("software", "Software compatibility", 200), dimensions: text("dimensions", "Design dimensions", 100) };
+  for (const [key, label, maximum] of [["designNumber", "Design number", 100], ["shortDescription", "Short description", 500], ["keywords", "Keywords", 1000], ["styleCode", "Style code", 100], ["leadTime", "Lead time", 100], ["parentSku", "Parent SKU", 100]] as const) {
+    if (input[key] !== undefined) details[key] = text(key, label, maximum);
+  }
+  if (input.marginPrice !== undefined) {
+    const margin = input.marginPrice;
+    if (typeof margin !== "string" || margin !== "" && (!/^\d+(?:\.\d{1,2})?$/.test(margin.trim()) || Number(margin) > 1000000)) throw new CatalogError("Margin price must be 0–1000000 INR with up to 2 decimal places, or blank.");
+    details.marginPrice = margin.trim();
+  }
+  return details;
 }
 
 export function seoSlug(name: string) {
@@ -73,7 +128,14 @@ export function catalogInput(value: unknown, categories: string[]) {
   const [rupees, fraction = ""] = price.split(".");
   const pricePaise = Number(rupees) * 100 + Number(fraction.padEnd(2, "0"));
   if (input.status !== "Draft" && input.status !== "Published") throw new CatalogError("Choose Draft or Published.");
-  return { name, category, pricePaise, status: input.status, seo: input.seo === undefined ? undefined : catalogSeo(input.seo, name) };
+  const sellerId = input.sellerId === undefined ? undefined : input.sellerId === "" ? "" : catalogName(input.sellerId, "seller account ID", 100);
+  if (sellerId && !/^[\w-]{1,100}$/.test(sellerId)) throw new CatalogError("Choose a valid seller account.");
+  return { name, category, pricePaise, status: input.status, sellerId, seo: input.seo === undefined ? undefined : catalogSeo(input.seo, name), details: input.details === undefined ? undefined : catalogDetails(input.details) };
+}
+
+function isCatalogDetails(value: unknown) {
+  try { return !!value && Object.entries(catalogDetails(value)).every(([key, text]) => (value as Record<string, unknown>)[key] === text); }
+  catch { return false; }
 }
 
 export function isCatalogSnapshot(value: unknown): value is CatalogSnapshot {
@@ -88,7 +150,8 @@ export function isCatalogSnapshot(value: unknown): value is CatalogSnapshot {
       ["Published", "Draft"].includes(product.status) && Number.isSafeInteger(product.sales) && product.sales >= 0 &&
       typeof product.color === "string" && ["blue", "purple", "green", "pink"].includes(product.color) &&
       Number.isSafeInteger(product.version) && product.version > 0 && typeof product.createdAt === "string" && Number.isFinite(Date.parse(product.createdAt)) &&
-      typeof product.updatedAt === "string" && Number.isFinite(Date.parse(product.updatedAt)) && isCatalogSeo(product.seo)) &&
+      typeof product.updatedAt === "string" && Number.isFinite(Date.parse(product.updatedAt)) && isCatalogSeo(product.seo) &&
+      (product.details === undefined || isCatalogDetails(product.details)) && (product.sellerId === undefined || typeof product.sellerId === "string" && /^[\w-]{1,100}$/.test(product.sellerId))) &&
     new Set(snapshot.products.map((product) => product.id)).size === snapshot.products.length &&
     new Set(snapshot.products.map((product) => product.seo!.slug)).size === snapshot.products.length &&
     !!snapshot.categorySeo && typeof snapshot.categorySeo === "object" && !Array.isArray(snapshot.categorySeo) &&

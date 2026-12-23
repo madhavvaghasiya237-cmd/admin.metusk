@@ -403,6 +403,14 @@ export function filterProducts<T extends Product>(
       (status === "All" || p.status === status),
   );
 }
+export const productPageSize = 20;
+
+export function updateProductSelection(selected: string[], ids: string[], checked: boolean) {
+  const next = new Set(selected);
+  for (const id of ids) { if (checked) next.add(id); else next.delete(id); }
+  return [...next];
+}
+
 export function toCsv(rows: (string | number)[][]) {
   return rows
     .map((row) =>

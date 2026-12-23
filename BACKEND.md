@@ -29,7 +29,7 @@ All `/api/admin/*` reads/writes require a current database-backed admin session.
 | Endpoint | Method | Body / result |
 | --- | --- | --- |
 | `/api/admin/products` | GET | Database products (including `seo`), category names and versioned `categorySeo` map |
-| `/api/admin/products` | POST | `{ name, category, price, status, seo? }` |
+| `/api/admin/products` | POST | `{ name, category, price, status, seo?, details? }` |
 | `/api/admin/products/:id` | PATCH | Same fields plus `version` |
 | `/api/admin/products/import` | POST | `{ products: [...] }`, 1–500, atomic |
 | `/api/admin/categories` | GET / POST | POST `{ name, seo? }` |
@@ -38,9 +38,15 @@ All `/api/admin/*` reads/writes require a current database-backed admin session.
 
 Prices are validated decimal INR, stored as integer paise. IDs/authors/timestamps are assigned by the server. Product versions prevent stale overwrites. Names/categories are normalized and duplicate imports roll back completely. Sales counts update atomically with confirmed captures/full refunds. Existing orders retain their seller, price, commission and package snapshots when catalogue settings change.
 
+Optional `details` stores description/SKU/file formats/software/dimensions (5000/100/200/200/100 characters), plus shortDescription (500), keywords (1000), styleCode/leadTime/parentSku/designNumber (100 each), and optional marginPrice as a decimal INR string (0–1000000, two decimal places). Margin is stored as entered; it does not alter checkout or settlement calculations. New Design Numbers and SKUs use the seller login account ID plus a unique sequence (`D-<sellerId>-000001`, `SKU-D-<sellerId>-000001`); platform designs use PLATFORM. Optional top-level sellerId must refer to an existing metusk_seller and is assigned atomically with creation. Product edits cannot change ownership or overwrite generated codes. Existing codes are preserved, and migration still fills missing legacy SKUs. Edits/status changes omitting details preserve them. Repeat `npm run backend:setup` on deployment for additive tables. The editor displays fixed 20% commission without activating settlement policies or changing historic snapshots.
+
+Product images and design ZIPs use the existing private upload routes, up to 25 MB per file; live files await malware scanning. The editor accepts up to 10 new images at a time and uploads the first selected image last. Uploads persist the most recently uploaded image as the cover, independent of timestamp ties. Quarantined covers stay private; the last available clean preview is used until scanning succeeds. Demo galleries are stored in IndexedDB, preserving previous images; a matching filename replaces the prior browser image. The editor reports partial saves so a file retry updates the saved product.
+
 SEO uses `{ title, description, slug, imageAlt }`, limited to 70/320/120/200 characters respectively. Slugs must use lowercase letters, numbers and single hyphens; Unicode letters are supported. Blank title, slug and alt text use the entity name. Imports without SEO generate unique slugs; explicitly duplicated slugs return 409. Product updates that omit `seo` preserve existing SEO. Category SEO has its own `version` to reject stale updates. Repeat `npm run backend:setup` when deploying this change: the additive SEO table backfills existing products/categories without replacing their records or customized metadata.
 
-In the current admin preview, product and category SEO persist in browser storage. Edit a product's **Search engine optimization (SEO)** section, or use **Products → Category SEO**. The search preview uses an example domain. These fields do not publish pages: the separate public storefront must consume them for page metadata, URLs and main-image alt text. Existing published URL changes require redirects in that storefront. The admin itself remains `noindex`.
+In the current admin preview, product and category SEO persist in browser storage. Edit a product's **SEO** section, or use **Products → All Categories → SEO**. The search preview uses an example domain. These fields do not publish pages: the separate public storefront must consume them for page metadata, URLs and main-image alt text. Existing published URL changes require redirects in that storefront. The admin itself remains `noindex`.
+
+Bulk Products generates UTF-8 CSV templates/error reports (`sep=,` hint) plus a full 15-column formatted XLSX template with table filters, INR formatting, category/status dropdowns and instructions. CSV imports accept comma, semicolon or tab separator directives without treating them as product headers, while preserving physical line numbers. Legacy four-column files remain supported (1 MB / 500 rows). A seller is selected once per batch. The browser matches filenames without paths, rejects missing/ambiguous files, prepares images and validates every file before posting metadata as Draft. It uploads one thumbnail and one ZIP per referenced row, then applies requested Published states. Live files remain private/quarantined until scanning. Failed file rows can retry with the same created IDs while the import page stays open; reopening the page requires finishing saved Draft products individually. JSON import metadata remains atomic; metadata and files are separate operations. XLSX parsing still bounds XML/ZIP expansion, cell positions and named ranges and rejects formula/date/linked cells. Excel dependencies load only when an Excel template is downloaded or a workbook is uploaded; patched dependency overrides remain in place.
 
 ### Customers and orders
 
@@ -125,9 +131,13 @@ Deploy it through an always-on scheduler, for example once per minute in the pro
 | Endpoint | Method | Body / result |
 | --- | --- | --- |
 | `/api/admin/products/:id/uploads` | GET | Private file metadata |
-| `/api/admin/products/:id/uploads` | POST | Raw PNG/JPEG/PDF/ZIP, MIME Content-Type, URL-encoded `X-File-Name` |
+| `/api/admin/products/:id/uploads` | POST | Raw PNG/JPEG/WebP/GIF/BMP/ICO/SVG/TIFF/PDF/ZIP, matching MIME Content-Type, URL-encoded `X-File-Name`; AVIF rejected by name, MIME and content |
+| `/api/admin/images/prepare` | POST | Admin-only SVG/TIFF to PNG conversion with trusted-Origin checks; raw body and URL-encoded `X-File-Name` |
+| `/api/admin/products/:id/images/remove` | POST | `{ names: string[] }`; removes image filenames from the gallery, including older copies, while retaining private files for existing purchases |
 | `/api/admin/uploads/:id` | GET | Authorized attachment download |
 | `/api/admin/uploads/:id/rescan` | POST | `{}`, scan a quarantined file |
+
+SVG and the first TIFF page are converted to PNG (up to 40 megapixels, maximum output dimensions 4096 × 4096). SVG external references are rejected. Conversion keeps previews compatible across browsers; GIF/WebP animation is preserved. Original SVG/TIFF files should be included in the product ZIP when customers need them.
 
 Maximum 25 MB; extension/signature/type are checked, paths are server-generated, files are private, permissions are restricted, and downloads check size/SHA-256. Archives are stored as attachments and never extracted. `UPLOAD_SCANNER_PATH` must point to an installed ClamAV `clamscan` executable. Without a scanner, uploads are quarantined and unavailable to customers; admin/owner downloads remain protected attachments. A successful scan releases the file. The local scanner is not installed/tested yet.
 
@@ -169,3 +179,11 @@ The existing Designhub website has not been edited or connected. Its old JWT/ses
 Admin snapshots currently load all catalogue/customer/order/licence records; add server-side pagination before 5,000 records. JSON imports stay bounded to 500 products. Configure database/file backups, access restrictions and retention for your deployment.
 
 Provider contracts checked against [orders](https://razorpay.com/docs/api/orders/create), [capture](https://razorpay.com/docs/api/payments/capture), [refunds](https://razorpay.com/docs/api/refunds/create-normal), [idempotent direct transfers](https://razorpay.com/docs/api/payments/route/direct-transfers-idempotent-request), [Route configuration](https://razorpay.com/docs/api/payments/route/fetch-product-config) and [webhook validation](https://razorpay.com/docs/webhooks/validate-test).
+
+### Checkout journey events
+
+The authenticated buyer API accepts `POST /api/commerce/checkout-events` from the configured app origin. Send JSON with `kind` (`visit`, `cart_added`, `cart_removed`, `checkout_contact`, or `checkout_payment`), a stable `cartId`, and a unique `requestId`. Cart events require `productId`; checkout stages require the owning `orderId`. Timestamps are assigned by the server; client timestamps are ignored. Events are deduplicated by customer/request ID and limited to 500 per customer per day.
+
+Pass the same `cartId` when creating a buyer order with `POST /api/commerce/orders`; the server verifies that the design belongs to that customer's recorded cart and records entry into checkout in the order transaction. Stage events must reference this order/cart pair. Guest browsing is not collected by this API. An external storefront needs its authenticated integration configured; do not widen CORS or remove origin checks to connect it.
+
+Admin detail URLs use `#unfinished-checkouts/<order-id>`, backed by `GET /api/admin/unfinished-checkouts/<order-id>`. The page shows recorded website arrival, cart additions/removals, elapsed cart time, checkout steps, confirmed recovery and suppression history. Missing historic activity is displayed as not recorded. There is no automatic cart-deletion policy or configured recovery message provider. Local preview activity is explicitly tagged `preview` and labelled on the detail page.

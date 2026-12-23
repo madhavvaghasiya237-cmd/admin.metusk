@@ -10,6 +10,7 @@ import {
   initialProducts,
   isProduct,
   orders,
+  updateProductSelection,
   toCsv,
 } from "../lib/data.ts";
 
@@ -25,6 +26,21 @@ test("product filters compose and ignore surrounding whitespace", () => {
     filterProducts(initialProducts, "missing", "All", "All").length,
     0,
   );
+});
+
+test("product selection toggles individual rows and a full page without duplicates or mutating existing selection", () => {
+  const firstPage = Array.from({ length: 20 }, (_, index) => `product-${index + 1}`);
+  const initial: string[] = [];
+  const all = updateProductSelection(initial, firstPage, true);
+  assert.deepEqual(all, firstPage); assert.deepEqual(initial, []);
+  assert.ok(!all.includes("product-21"));
+  assert.deepEqual(updateProductSelection(all, firstPage, true), firstPage);
+  const partial = updateProductSelection(all, [firstPage[3]], false);
+  assert.equal(partial.length, 19); assert.ok(!partial.includes(firstPage[3])); assert.equal(all.length, 20);
+  assert.deepEqual(updateProductSelection(partial, firstPage, true), [...partial, firstPage[3]]);
+  assert.deepEqual(updateProductSelection(partial, firstPage, false), []);
+  assert.deepEqual(updateProductSelection([], ["last-page-product"], true), ["last-page-product"]);
+  assert.deepEqual(updateProductSelection([], [], true), []);
 });
 
 test("category totals use paid order amounts and stable product IDs", () => {

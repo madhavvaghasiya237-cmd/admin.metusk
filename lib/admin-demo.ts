@@ -1,15 +1,15 @@
 import { categories, initialProducts } from "./data.ts";
 import type { Product } from "./data.ts";
-import { catalogInput, catalogName, catalogSeo, assignCatalogSeo, restoreCategorySeo } from "./catalog.ts";
-import type { CatalogProduct, CategorySeo } from "./catalog.ts";
+import { catalogInput, catalogName, catalogSeo, assignCatalogSeo, restoreCategorySeo, catalogDetails, generatedProductSku, generatedDesignCodes } from "./catalog.ts";
+import type { CatalogProduct, CategorySeo, CatalogSeller } from "./catalog.ts";
 import { createDemoCustomerData, isCreatedCustomer } from "./customers.ts";
 import { createDemoLicenseStore, ensureDemoOrderLicenses, isLicenseStore } from "./licenses.ts";
 import type { LicenseStore } from "./licenses.ts";
 import { isPaymentEvents, restoreDemoPaymentEvents } from "./payments.ts";
 import type { PaymentEvent } from "./payments.ts";
 
-// Owner requested the original preview data while the backend is being integrated.
-export const adminDemoMode = true;
+// Production screens use database records; old preview helpers remain only for legacy-data tests.
+export const adminDemoMode = false;
 export const adminPreviewKey = "metusk-admin-preview-v1";
 
 export function demoCatalog(products: unknown = initialProducts, names: unknown = categories, now = new Date()) {
@@ -22,13 +22,17 @@ export function demoCatalog(products: unknown = initialProducts, names: unknown 
     const input = catalogInput(product, names);
     if (typeof product.id !== "string" || !/^[\w-]{1,100}$/.test(product.id) || !Number.isSafeInteger(product.sales) || product.sales < 0 || typeof product.color !== "string") throw new Error("Saved demo product is invalid.");
     const date = new Date(+now - index * 86400000).toISOString();
-    return { ...product, name: input.name, category: input.category, price: input.pricePaise / 100, seo: assignCatalogSeo(input.seo, input.name, used), version: Number.isSafeInteger(product.version) && product.version! > 0 ? product.version! : 1, createdAt: product.createdAt && Number.isFinite(Date.parse(product.createdAt)) ? product.createdAt : date, updatedAt: product.updatedAt && Number.isFinite(Date.parse(product.updatedAt)) ? product.updatedAt : date };
+    return { ...product, name: input.name, category: input.category, price: input.pricePaise / 100, seo: assignCatalogSeo(input.seo, input.name, used), details: input.details ?? catalogDetails(), version: Number.isSafeInteger(product.version) && product.version! > 0 ? product.version! : 1, createdAt: product.createdAt && Number.isFinite(Date.parse(product.createdAt)) ? product.createdAt : date, updatedAt: product.updatedAt && Number.isFinite(Date.parse(product.updatedAt)) ? product.updatedAt : date };
   });
   if (new Set(rows.map(row => row.id)).size !== rows.length) throw new Error("Saved demo products have duplicate IDs.");
+  const codes = rows.flatMap(row => row.details?.sku ? [row.details.sku.toLowerCase()] : []);
+  if (new Set(codes).size !== codes.length) throw new Error("Saved demo products have duplicate design codes.");
+  const usedCodes = new Set(codes);
+  for (const row of rows) if (!row.details?.sku) row.details = { ...catalogDetails(row.details), sku: generatedProductSku(row.id, usedCodes) };
   return { products: rows, categories: names as string[] };
 }
 
-export function saveDemoCatalog(products: CatalogProduct[], categories: string[], path: string, body: unknown, now = new Date(), categorySeo: CategorySeo = restoreCategorySeo(undefined, categories)) {
+export function saveDemoCatalog(products: CatalogProduct[], categories: string[], path: string, body: unknown, now = new Date(), categorySeo: CategorySeo = restoreCategorySeo(undefined, categories), sellers: CatalogSeller[] = []) {
   const input = body as Record<string, unknown>;
   if (path === "/api/admin/categories") {
     const name = catalogName(input.name, "category", 80);
@@ -50,12 +54,23 @@ export function saveDemoCatalog(products: CatalogProduct[], categories: string[]
   const rows = importing ? input.products : [input];
   if (!Array.isArray(rows) || !rows.length || rows.length > 500) throw new Error("Import 1–500 products at a time.");
   const used = new Set(products.filter(product => product.id !== current?.id).map(product => product.seo?.slug).filter((slug): slug is string => !!slug));
+  const usedCodes = new Set(products.filter(product => product.id !== current?.id).flatMap(product => product.details?.sku ? [product.details.sku.toLowerCase()] : []));
+  const usedNumbers = new Set(products.flatMap(product => product.details?.designNumber ? [product.details.designNumber.toLowerCase()] : []));
   const next = rows.map(value => {
     const product = catalogInput(value, categories);
-    return { id: current?.id ?? `MT-${crypto.randomUUID()}`, name: product.name, category: product.category, price: product.pricePaise / 100, status: product.status as Product["status"], seo: assignCatalogSeo(product.seo ?? current?.seo, product.name, used), sales: current?.sales ?? 0, color: current?.color ?? ["blue", "purple", "green", "pink"][categories.indexOf(product.category) % 4], version: (current?.version ?? 0) + 1, createdAt: current?.createdAt ?? now.toISOString(), updatedAt: now.toISOString() };
+    if (current && product.sellerId !== undefined && product.sellerId !== (current.sellerId ?? "")) throw new Error("Seller ownership cannot be changed from the product editor.");
+    if (!current && product.sellerId && !sellers.some(seller => seller.id === product.sellerId)) throw new Error("Choose an existing seller account.");
+    const id = current?.id ?? `MT-${crypto.randomUUID()}`;
+    const codes = current ? { sku: current.details?.sku || id, ...(current.details?.designNumber ? { designNumber: current.details.designNumber } : {}) } : generatedDesignCodes(product.sellerId || "PLATFORM", usedCodes, usedNumbers);
+    const sellerId = current?.sellerId ?? product.sellerId;
+    const details = { ...current?.details, ...(product.details ?? current?.details ?? catalogDetails()), ...codes };
+    if (current && !current.details?.designNumber) delete details.designNumber;
+    return { id, name: product.name, category: product.category, price: product.pricePaise / 100, status: product.status as Product["status"], ...(sellerId ? { sellerId } : {}), seo: assignCatalogSeo(product.seo ?? current?.seo, product.name, used), details, sales: current?.sales ?? 0, color: current?.color ?? ["blue", "purple", "green", "pink"][categories.indexOf(product.category) % 4], version: (current?.version ?? 0) + 1, createdAt: current?.createdAt ?? now.toISOString(), updatedAt: now.toISOString() };
   });
   const combined = [...next, ...products.filter(product => product.id !== current?.id)];
   if (new Set(combined.map(product => `${product.name.toLowerCase()}|${product.category.toLowerCase()}`)).size !== combined.length) throw new Error("A product with this name and category already exists.");
+  const codes = combined.map(product => product.details?.sku.toLowerCase()).filter(Boolean);
+  if (new Set(codes).size !== codes.length) throw new Error("This design code already exists. Choose a unique code.");
   return { products: combined, categories, categorySeo };
 }
 

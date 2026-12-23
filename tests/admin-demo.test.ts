@@ -12,7 +12,7 @@ const now = new Date("2026-11-30T12:00:00Z");
 
 test("admin preview restores the original fixtures, not empty backend records", () => {
   const demo = restoreAdminDemo({}, now);
-  assert.equal(adminDemoMode, true); assert.equal(demo.products.length, 8); assert.equal(demo.customers.customers.length, 16);
+  assert.equal(adminDemoMode, false); assert.equal(demo.products.length, 8); assert.equal(demo.customers.customers.length, 16);
   assert.equal(demo.customers.orders.length, 24); assert.equal(demo.customers.source, "demo"); assert.equal(demo.licenses.source, "demo"); assert.ok(demo.licenses.keys.length > 0);
   const analytics = getDemoAnalytics("month", now);
   assert.equal(analytics.source, "demo"); assert.equal(analytics.summary.capturedPaise, 12531800);
@@ -75,4 +75,28 @@ test("product and category SEO persist through preview saves, imports and browse
   assert.throws(() => saveDemoCatalog(restored.products, restored.categories, "/api/admin/categories", { name: "Hotfix", seo, version: 1 }, now, restored.categorySeo), /Reload/);
   assert.throws(() => saveDemoCatalog(restored.products, restored.categories, "/api/admin/products", { ...product, name: "Duplicate URL", seo }, now, restored.categorySeo), /slug is already used/);
   assert.throws(() => restoreAdminDemo({ ...imported, categorySeo: { ...imported.categorySeo, Hotfix: { ...seo, version: 0 } } }, now), /category SEO/);
+});
+
+test("design information and automatic SKUs survive demo saves, status toggles and restoration", () => {
+  const demo = restoreAdminDemo({}, now), product = demo.products[0];
+  const details = { description: "Editable hotfix design", sku: "HF-001", fileFormats: "CDR, PDF", software: "CorelDRAW", dimensions: "200 × 280 mm" };
+  const edited = saveDemoCatalog(demo.products, demo.categories, `/api/admin/products/${product.id}`, { ...product, details }, now, demo.categorySeo);
+  const current = edited.products[0];
+  const toggled = saveDemoCatalog(edited.products, edited.categories, `/api/admin/products/${product.id}`, { name: current.name, category: current.category, price: current.price, status: "Draft", version: current.version }, now, edited.categorySeo);
+  const restored = restoreAdminDemo(JSON.parse(JSON.stringify(toggled)), now);
+  assert.deepEqual(restored.products.find(row => row.id === product.id)!.details, { ...details, sku: product.id });
+  const created = saveDemoCatalog(toggled.products, toggled.categories, "/api/admin/products", { name: "Automatic code", category: "Hotfix", price: 1, status: "Draft", details: { ...details, sku: product.id } }, now, toggled.categorySeo).products[0];
+  assert.equal(created.details!.sku, "SKU-D-PLATFORM-000001");
+  assert.equal(created.details!.designNumber, "D-PLATFORM-000001");
+  assert.notEqual(created.details!.sku, product.id);
+});
+
+test("demo imports generate seller-based codes, persist every design field and reject unknown owners", () => {
+  const demo = restoreAdminDemo({}, now), sellers = [{ id: "seller-one", name: "One", storeName: "One designs" }];
+  const details = { shortDescription: "Summary", description: "CDR included", marginPrice: "100.50", keywords: "floral, wedding", styleCode: "STYLE-01", leadTime: "Instant download", parentSku: "PARENT-01" };
+  const saved = saveDemoCatalog(demo.products, demo.categories, "/api/admin/products/import", { products: [{ name: "Seller design", category: "Hotfix", price: "799.25", status: "Draft", sellerId: sellers[0].id, details }] }, now, demo.categorySeo, sellers);
+  const restored = restoreAdminDemo(JSON.parse(JSON.stringify(saved)), now), product = restored.products[0];
+  assert.equal(product.sellerId, "seller-one"); assert.equal(product.details!.designNumber, "D-seller-one-000001"); assert.equal(product.details!.sku, "SKU-D-seller-one-000001");
+  for (const [key, value] of Object.entries(details)) assert.equal(product.details![key as keyof typeof product.details], value);
+  assert.throws(() => saveDemoCatalog(saved.products, saved.categories, "/api/admin/products", { name: "Unknown owner", category: "Hotfix", price: 1, status: "Draft", sellerId: "missing" }, now, saved.categorySeo, sellers), /existing seller account/);
 });

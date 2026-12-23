@@ -12,6 +12,7 @@ import { CommerceStore } from "../lib/commerce-store.ts";
 import { CommercePayments } from "../lib/commerce-payments.ts";
 import { CommerceFinance } from "../lib/commerce-finance.ts";
 import { CommerceUploads } from "../lib/commerce-uploads.ts";
+import sharp from "sharp";
 import { commerceAnalytics } from "../lib/commerce-analytics.ts";
 import { CommerceError, cycleInstant, policyInput } from "../lib/commerce.ts";
 import { RazorpayGateway, verifySignature } from "../lib/razorpay.ts";
@@ -119,11 +120,101 @@ test("image previews keep private authorization, clean-file checks, MIME types a
   assert.equal((await api().admin(request(`uploads/${image.id}/preview`),path)).status,503);
 });
 
+test("common image formats upload, preview and remove consistently; AVIF and unsafe SVG inputs fail",async()=>{
+  await finance.register(seller,{storeName:"Studio"});await finance.assignProduct(productId,{sellerId:seller.id},admin);
+  const input=()=>sharp({create:{width:2,height:3,channels:4,background:"#16a34a"}});
+  const bmp=Buffer.alloc(58);
+  bmp.write("BM");bmp.writeUInt32LE(58,2);bmp.writeUInt32LE(54,10);bmp.writeUInt32LE(40,14);bmp.writeUInt32LE(1,18);bmp.writeUInt32LE(1,22);bmp.writeUInt16LE(1,26);bmp.writeUInt16LE(24,28);bmp.writeUInt32LE(4,34);bmp[55]=128;
+  const formats=[
+    {name:"preview.webp",mime:"image/webp",bytes:await input().webp().toBuffer()},
+    {name:"scan.tiff",mime:"image/tiff",bytes:await input().tiff().toBuffer()},
+    {name:"drawing.svg",mime:"image/svg+xml",bytes:Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="2" height="3"><rect width="2" height="3" fill="green"/></svg>')},
+    {name:"bitmap.bmp",mime:"image/bmp",bytes:bmp},
+  ];
+  for(const format of formats){
+    const image=await uploads.upload(productId,admin,format.bytes,format.name,format.mime);
+    const converted=["image/tiff","image/svg+xml"].includes(format.mime);
+    assert.equal(image.mime,converted?"image/png":format.mime);
+    assert.equal(image.name,converted?`${format.name}.png`:format.name);
+    database.prepare("UPDATE metusk_upload SET scan_status='clean' WHERE id=?").run(image.id);
+    const preview=await uploads.preview(image.id,admin);
+    if(["image/bmp","image/x-icon"].includes(format.mime))assert.deepEqual(preview.bytes,format.bytes);else assert.equal((await sharp(preview.bytes).metadata()).width,2);
+    const response=await api().admin(request(`uploads/${image.id}/preview`),["uploads",image.id,"preview"]);assert.equal(response.headers.get("content-type"),image.mime);
+    assert.equal((await finance.products(seller.id)).products[0].imageUrl,`/api/admin/uploads/${image.id}/preview`);
+    await uploads.removeImages(productId,[image.name],admin);
+    assert.ok(!(await uploads.list(productId)).some(file=>file.id===image.id));
+  }
+  await assert.rejects(uploads.upload(productId,admin,await input().gif().toBuffer(),"animated.gif","image/gif"),/GIF and icon images are not allowed/);
+  await assert.rejects(uploads.upload(productId,admin,new Uint8Array([0,0,1,0]),"icon.ico","image/x-icon"),/GIF and icon images are not allowed/);
+  const avif=await input().avif().toBuffer();
+  await assert.rejects(uploads.upload(productId,admin,avif,"renamed.png","image/png"),/AVIF images are not allowed/);
+  await assert.rejects(uploads.upload(productId,admin,await input().png().toBuffer(),"fake.avif","image/png"),/AVIF images are not allowed/);
+  const route=["images","prepare"],url=`${origin}/api/admin/images/prepare`;
+  const requestImage=(bytes:Uint8Array,name="drawing.svg",extra:Record<string,string>={})=>new Request(url,{method:"POST",headers:{Origin:origin,"Content-Type":"image/svg+xml","X-File-Name":name,...extra},body:new Uint8Array(bytes)});
+  const svg=formats.find(format=>format.mime==="image/svg+xml")!.bytes;
+  assert.equal((await api(null).admin(requestImage(svg),route)).status,401);
+  assert.equal((await api(buyer).admin(requestImage(svg),route)).status,403);
+  assert.equal((await api().admin(requestImage(svg,"drawing.svg",{Origin:"https://other.test"}),route)).status,403);
+  const converted=await api().admin(requestImage(svg),route);assert.equal(converted.status,200);assert.equal(converted.headers.get("content-type"),"image/png");
+  assert.equal((await sharp(Buffer.from(await converted.arrayBuffer())).metadata()).height,3);
+  assert.equal((await api().admin(requestImage(avif,"renamed.svg"),route)).status,415);
+  const external=Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><image href="file:///private/file.png"/></svg>');
+  assert.equal((await api().admin(requestImage(external),route)).status,415);
+  const corrupt=Buffer.from("II*\0not a TIFF");
+  await assert.rejects(uploads.upload(productId,admin,corrupt,"bad.tiff","image/tiff"),/could not be opened/);
+});
+
 test("orders take the authoritative price, product and package; retries cannot forge or duplicate them",async()=>{
   const requestId=randomUUID(),input={customerId,productId,requestId,amount:1,status:"Paid",sellerId:"forged",validityDays:999};
   const results=await Promise.all([store.createOrder(input,admin),store.createOrder(input,admin)]);assert.equal(results[0].id,results[1].id);assert.equal(results[0].amount_paise,12345);assert.equal(results[0].status,"Pending");assert.equal(results[0].validity_days,30);assert.equal(results[0].seller_id,null);
   await assert.rejects(store.createOrder({...input,productId:"missing"},admin),/different order/);assert.equal((await store.licenses()).keys.length,0);
   await catalog.update(productId,{name:"Design",category:"Hotfix",price:100,status:"Draft",version:1},admin.id);await assert.rejects(order(),/published/);
+});
+
+test("the saved cover stays consistent when image timestamps match and quarantined covers stay private",async()=>{
+  await finance.register(seller,{storeName:"Studio"});await finance.assignProduct(productId,{sellerId:seller.id},admin);
+  const png=Buffer.from([137,80,78,71,13,10,26,10]);
+  const first=await uploads.upload(productId,admin,png,"first.png","image/png");
+  const cover=await uploads.upload(productId,admin,png,"cover.png","image/png");
+  database.prepare("UPDATE metusk_upload SET created_at='2026-01-01T00:00:00.000Z'").run();
+  assert.equal((await uploads.list(productId))[0].id,cover.id);
+  assert.equal((await finance.products(seller.id)).products[0].imageUrl,null);
+  database.prepare("UPDATE metusk_upload SET scan_status='clean' WHERE id=?").run(first.id);
+  assert.equal((await finance.products(seller.id)).products[0].imageUrl,`/api/admin/uploads/${first.id}/preview`);
+  database.prepare("UPDATE metusk_upload SET scan_status='clean' WHERE id=?").run(cover.id);
+  assert.equal((await finance.products(seller.id)).products[0].imageUrl,`/api/admin/uploads/${cover.id}/preview`);
+  await store.migrate();
+  assert.equal((await uploads.list(productId))[0].id,cover.id);
+});
+
+test("gallery image removals are authorized, scoped, retryable and keep existing purchases available",async()=>{
+  await prepareSeller();
+  const png=Buffer.from([137,80,78,71,13,10,26,10]);
+  const first=await uploads.upload(productId,admin,png,"first.png","image/png");
+  const older=await uploads.upload(productId,admin,png,"cover.png","image/png");
+  const cover=await uploads.upload(productId,admin,png,"COVER.PNG","image/png");
+  const zip=await uploads.upload(productId,admin,Buffer.from([80,75,3,4]),"design.zip","application/zip");
+  database.prepare("UPDATE metusk_upload SET scan_status='clean'").run();
+  const path=["products",productId,"images","remove"], route=path.join("/"), body={names:["cover.png"]};
+  assert.equal((await api(null).admin(request(route,body),path)).status,401);
+  assert.equal((await api(buyer).admin(request(route,body),path)).status,403);
+  assert.equal((await api().admin(request(route,body,{Origin:"https://other.test"}),path)).status,403);
+  assert.equal((await api().admin(request(route,{names:"cover.png"}),path)).status,400);
+  assert.equal((await api().admin(request(route,{names:["cover.png","missing.png"]}),path)).status,404);
+  assert.equal((await api().admin(request(route,{names:[zip.name]}),path)).status,404);
+  assert.equal((await uploads.list(productId)).length,4);
+  const missing=["products","missing","images","remove"];
+  assert.equal((await api().admin(request(missing.join("/"),body),missing)).status,404);
+
+  assert.equal((await api().admin(request(route,body),path)).status,200);
+  assert.equal((await api().admin(request(route,body),path)).status,200);
+  assert.deepEqual(new Set((await uploads.list(productId)).map(file=>file.id)),new Set([first.id,zip.id]));
+  assert.equal((await finance.products(seller.id)).products[0].imageUrl,`/api/admin/uploads/${first.id}/preview`);
+  assert.deepEqual((await uploads.download(older.id,admin)).bytes,png);
+  await captured();assert.deepEqual((await uploads.download(cover.id,buyer,customerId)).bytes,png);
+  await uploads.removeImages(productId,[first.name],admin);await store.migrate();
+  assert.equal((await finance.products(seller.id)).products[0].imageUrl,null);
+  assert.deepEqual((await uploads.list(productId)).map(file=>file.id),[zip.id]);
 });
 
 test("capture creates one licence and one seller credit, freezes the commission and updates catalogue sales",async()=>{
@@ -279,4 +370,77 @@ test("dashboard grouping/comparison reads reconcile to captured totals and do no
   assert.deepEqual(data.categorySales,[{category:"Hotfix",sales:1,revenuePaise:12345}]);assert.deepEqual(data.geography,[{country:"India",revenuePaise:12345}]);
   assert.ok(data.previous.start<data.start);assert.equal(data.previous.summary.capturedPaise,0);assert.equal(data.categorySales.reduce((sum:number,row:{revenuePaise:number})=>sum+row.revenuePaise,0),data.summary.capturedPaise);
   assert.equal((await store.customers()).orders.length,1);assert.equal((await store.licenses()).keys.length,1);
+});
+
+test("unfinished checkouts exclude admin drafts, detect inactivity once, persist suppression and recognize payment", async () => {
+  const { unfinishedCheckouts, suppressCheckout } = await import("../lib/unfinished-checkouts.ts");
+  const o = await order();
+  const start = new Date("2026-01-01T00:00:00.000Z");
+  database.prepare("UPDATE metusk_order SET created_at=? WHERE id=?").run(start.toISOString(), o.id);
+  database.prepare("UPDATE metusk_payment SET updated_at=? WHERE order_id=?").run(start.toISOString(), o.id);
+  const now = new Date(+start + 31 * 60000);
+  assert.equal((await unfinishedCheckouts(store, now)).records.length, 0);
+  await store.db.run(c => store.audit(c, buyer.id, "checkout.started", o.id), true);
+  assert.equal((await unfinishedCheckouts(store, new Date(+start + 29 * 60000))).records.length, 0);
+  let snapshot = await unfinishedCheckouts(store, now);
+  assert.equal(snapshot.records.length, 1);
+  assert.equal(snapshot.records[0].status, "Abandoned");
+  assert.equal(snapshot.records[0].abandonedAt, new Date(+start + 30 * 60000).toISOString());
+  await suppressCheckout(store, o.id, true, admin);
+  snapshot = await unfinishedCheckouts(store, now);
+  assert.equal(snapshot.records[0].status, "Suppressed");
+  assert.equal(snapshot.records[0].abandonedAt, new Date(+start + 30 * 60000).toISOString());
+  await suppressCheckout(store, o.id, false, admin);
+  assert.equal((await unfinishedCheckouts(store, now)).records[0].status, "Abandoned");
+  assert.equal((await unfinishedCheckouts(store, new Date(+start + 31 * 86400000))).records[0].status, "Expired");
+  assert.equal(database.prepare("SELECT COUNT(*) n FROM metusk_commerce_audit WHERE target_id=? AND action='checkout.abandoned'").get(o.id)?.n, 1);
+  database.prepare("UPDATE metusk_order SET status='Paid',paid_at=? WHERE id=?").run(now.toISOString(), o.id);
+  assert.equal((await unfinishedCheckouts(store, now)).records[0].status, "Recovered");
+  await assert.rejects(suppressCheckout(store, o.id, true, admin), /already completed/);
+});
+
+test("unfinished checkout endpoints require admin, same origin and CSRF", async () => {
+  const o = await order();
+  assert.equal((await api(null).admin(request("unfinished-checkouts"), ["unfinished-checkouts"])).status, 401);
+  assert.equal((await api(buyer).admin(request("unfinished-checkouts"), ["unfinished-checkouts"])).status, 403);
+  const path = ["unfinished-checkouts", o.id, "suppression"];
+  assert.equal((await api().admin(request(path.join("/"), { suppressed: true }), path)).status, 403);
+  const workspace = await (await api().admin(request("workspace"), ["workspace"])).json();
+  assert.equal((await api().admin(request(path.join("/"), { suppressed: true }, { "X-CSRF-Token": workspace.csrfToken, Origin: "https://other.example" }), path)).status, 403);
+  assert.equal((await api().admin(request(path.join("/"), { suppressed: "yes" }, { "X-CSRF-Token": workspace.csrfToken }), path)).status, 400);
+  assert.equal((await api().admin(request(path.join("/"), { suppressed: true }, { "X-CSRF-Token": workspace.csrfToken }), path)).status, 404);
+});
+
+test("checkout journey binds cart and order ownership, records server times and persists precise stages",async()=>{
+  const {recordCheckoutEvent,checkoutDetail}=await import("../lib/checkout-journey.ts");
+  const cartId="journey-cart";
+  const event={kind:"visit",cartId,requestId:"visit-1",at:"2000-01-01T00:00:00Z"};
+  const visit=await recordCheckoutEvent(store,customerId,event);
+  assert.equal((await recordCheckoutEvent(store,customerId,event)).id,visit.id);
+  const saved=database.prepare("SELECT created_at FROM metusk_checkout_event WHERE id=?").get(visit.id);
+  assert.notEqual(saved?.created_at,event.at);
+  await assert.rejects(recordCheckoutEvent(store,customerId,{...event,kind:"cart_added",productId}),/different activity/);
+  await recordCheckoutEvent(store,customerId,{kind:"cart_added",cartId,productId,requestId:"add-1"});
+  const o=await store.createOrder({customerId,productId,cartId,requestId:"journey-order"},buyer,customerId);
+  assert.equal((await store.createOrder({customerId,productId,cartId,requestId:"journey-order"},buyer,customerId)).id,o.id);
+  assert.equal(database.prepare("SELECT COUNT(*) n FROM metusk_checkout_event WHERE order_id=? AND kind='checkout_started'").get(o.id)?.n,1);
+  await recordCheckoutEvent(store,customerId,{kind:"checkout_payment",cartId,orderId:o.id,requestId:"step-1"});
+  await assert.rejects(recordCheckoutEvent(store,customerId,{kind:"checkout_payment",cartId:"wrong-cart",orderId:o.id,requestId:"step-2"}),/not found/);
+  const other=await store.createCustomer({name:"Other Buyer",email:"other@buyer.invalid",country:"India"},admin);
+  await assert.rejects(recordCheckoutEvent(store,other,{kind:"checkout_payment",cartId,orderId:o.id,requestId:"steal"}),/not found/);
+  await assert.rejects(store.createOrder({customerId:other,productId,cartId,requestId:"stolen-cart"},admin),/not found/);
+  await assert.rejects(recordCheckoutEvent(store,customerId,{kind:"paid",cartId,requestId:"fake-paid"}),/valid checkout event/);
+  const old=new Date(Date.now()-3600000).toISOString();
+  database.prepare("UPDATE metusk_order SET created_at=? WHERE id=?").run(old,o.id);
+  database.prepare("UPDATE metusk_payment SET updated_at=? WHERE order_id=?").run(old,o.id);
+  const {unfinishedCheckouts}=await import("../lib/unfinished-checkouts.ts");
+  assert.equal((await unfinishedCheckouts(store)).records.length,0,"recent checkout activity delays abandonment");
+  database.prepare("UPDATE metusk_checkout_event SET created_at=? WHERE customer_id=?").run(old,customerId);
+  const details=await checkoutDetail(store,o.id);
+  assert.equal(details.record.id,o.id);
+  assert.deepEqual(new Set(details.events.map(e=>e.kind)),new Set(["visit","cart_added","checkout_started","checkout_payment"]));
+  assert.equal(details.record.productId,productId);
+  assert.equal(details.record.customerId,customerId);
+  assert.equal((await api(buyer).admin(request(`unfinished-checkouts/${o.id}`),["unfinished-checkouts",o.id])).status,403);
+  assert.equal((await api().admin(request(`unfinished-checkouts/${o.id}`),["unfinished-checkouts",o.id])).status,200);
 });

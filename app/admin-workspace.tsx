@@ -46,9 +46,10 @@ import {
   X,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
-import { filterProducts, money, toCsv } from "../lib/data";
+import { filterProducts, money, productPageSize, toCsv, updateProductSelection } from "../lib/data";
 import type { Order, Period, Product } from "../lib/data";
 import Modal from "./modal";
+import Toast from "./toast";
 import CustomerDetails from "./customer-details";
 import PaymentWorkspace from "./payments";
 import type { PaymentView } from "./payments";
@@ -62,6 +63,11 @@ import LiveAnalytics from "./live-analytics";
 import LanguageSelector from "./language-selector";
 import CommerceOrder from "./commerce-order";
 import ProductAssets from "./product-assets";
+import ProductImage from "./product-image";
+import ProductStatus from "./product-status";
+import ProductForm from "./product-form";
+import { saveProductFiles, validateProductFiles } from "../lib/product-files";
+import type { ProductFiles } from "../lib/product-files";
 import SeoFields, { seoFromForm } from "./seo-fields";
 import LicenseWorkspace from "./licenses";
 import type { LicenseView } from "./licenses";
@@ -83,16 +89,23 @@ import SellerDetails from "./seller-details";
 import { parseSellerProductsLocation, parseSellerDetailsLocation } from "../lib/seller-products";
 import type { SellerTab } from "../lib/seller-products";
 import BulkProducts from "./bulk-products";
+import UnfinishedCheckouts from "./unfinished-checkouts";
+import { parseCheckoutLocation } from "../lib/checkout-location";
+import Categories from "./categories";
 import type { ProductImportRow } from "../lib/product-import";
-import { catalogInput, isCatalogSnapshot } from "../lib/catalog";
+import { catalogInput, isCatalogSnapshot, parseProductDetailsLocation } from "../lib/catalog";
 import type { CatalogProduct, CategorySeo } from "../lib/catalog";
 
 type View =
   | "dashboard"
   | "products"
+  | "categories"
+  | "product-details"
   | "new-product"
   | "bulk-products"
   | "orders"
+  | "unfinished-checkouts"
+  | "wishlist"
   | "customer-dashboard"
   | "customers"
   | "customer-details"
@@ -110,9 +123,13 @@ type View =
 const viewNames: Record<View, string> = {
   dashboard: "Dashboard",
   products: "Product List",
+  categories: "All Categories",
+  "product-details": "Product Details",
   "new-product": "New Product",
   "bulk-products": "Bulk Products",
   orders: "Order List",
+  "unfinished-checkouts": "Unfinished Checkouts",
+  wishlist: "Wishlist",
   "customer-dashboard": "CRM Dashboard",
   customers: "Customers List",
   "customer-details": "Customer Details",
@@ -196,28 +213,39 @@ export default function MetuskAdmin({ user }: { user: { name: string; email: str
       if (error) throw error;
       window.location.replace("/auth/sign-in-simple/");
     } catch {
-      setToast("Could not sign out. Check your connection and try again.");
+      setToast("Could not sign out. Check your connection and try again.", "error");
       setSigningOut(false);
     }
   }
 
   const [view, setView] = useState<View>("dashboard");
-  const activeNavView = view === "customer-details" ? "customers" : view === "bulk-products" ? "products" : view === "seller-products" || view === "seller-details" ? "all-sellers" : view;
+  const activeNavView = view === "customer-details" ? "customers" : view === "bulk-products" || view === "product-details" ? "products" : view === "seller-products" || view === "seller-details" ? "all-sellers" : view;
   const [collapsed, setCollapsed] = useState(false);
   const [mobileNav, setMobileNav] = useState(false);
   const [groups, setGroups] = useState(["Products", "Orders"]);
   const [period, setPeriod] = useState<Period>("month");
   const [products, setProducts] = useState<CatalogProduct[]>([]);
+  const [catalogSellers, setCatalogSellers] = useState<import("../lib/catalog").CatalogSeller[]>([]);
+  const [sellerLoadError, setSellerLoadError] = useState("");
   const [categories, setCategories] = useState<string[]>([]);
   const [categorySeo, setCategorySeo] = useState<CategorySeo>({});
-  const [productName, setProductName] = useState("");
+  const catalogState = useRef({ products, categories, categorySeo });
+  catalogState.current = { products, categories, categorySeo };
   const [categoryName, setCategoryName] = useState("");
   const [seoCategory, setSeoCategory] = useState("");
   const [catalogLoading, setCatalogLoading] = useState(true);
   const [catalogError, setCatalogError] = useState("");
   const [catalogReload, setCatalogReload] = useState(0);
+  const [catalogRefreshAnimation, setCatalogRefreshAnimation] = useState(0);
+  const previousView = useRef<View>(view);
+  const previewUnsaved = useRef(false);
   const [catalogSaving, setCatalogSaving] = useState(false);
   const [productFormError, setProductFormError] = useState("");
+  const [productSaving, setProductSaving] = useState(false);
+  const [productFormVersion, setProductFormVersion] = useState(0);
+  const [productStatusError, setProductStatusError] = useState("");
+  const [productId, setProductId] = useState("");
+  const [checkoutId, setCheckoutId] = useState<string | null>(null);
   const [categoryFormError, setCategoryFormError] = useState("");
   const catalogReady = !catalogLoading && !catalogError;
   const [query, setQuery] = useState("");
@@ -225,8 +253,13 @@ export default function MetuskAdmin({ user }: { user: { name: string; email: str
   const [status, setStatus] = useState("All");
   const [page, setPage] = useState(1);
   const [sort, setSort] = useState("newest");
+  const [selectedProductIds, setSelectedProductIds] = useState<string[]>([]);
+  useEffect(() => { setSelectedProductIds([]); }, [view, query, category, status, sort, page, catalogRefreshAnimation]);
   const [ready, setReady] = useState(false);
-  const [toast, setToast] = useState("");
+  const [toast, setNotification] = useState<{ message: string; tone: "success" | "error" } | null>(null);
+  function setToast(message: string, tone: "success" | "error" = "success") {
+    setNotification(message ? { message, tone } : null);
+  }
   const [popup, setPopup] = useState<
     "notifications" | "theme" | "profile" | null
   >(null);
@@ -252,7 +285,6 @@ export default function MetuskAdmin({ user }: { user: { name: string; email: str
   const [search, setSearch] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
-  const [editing, setEditing] = useState<CatalogProduct | null>(null);
   const [customerId, setCustomerId] = useState("CUS-1001");
   const [customerTab, setCustomerTab] = useState<CustomerTab>("overview");
   const [sellerId, setSellerId] = useState("");
@@ -262,6 +294,16 @@ export default function MetuskAdmin({ user }: { user: { name: string; email: str
   const searchInputRef = useRef<HTMLInputElement>(null);
   const searchTriggerRef = useRef<HTMLButtonElement>(null);
   const sidebarRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    if (!["new-product", "product-details", "bulk-products"].includes(view)) return;
+    let active = true;
+    commerceRequest<{ sellers: { id: string; name: string; store_name: string }[] }>("/api/admin/seller-finance").then(data => {
+      if (!Array.isArray(data.sellers) || !data.sellers.every(seller => typeof seller.id === "string" && /^[\w-]{1,100}$/.test(seller.id) && typeof seller.name === "string" && typeof seller.store_name === "string")) throw new Error("Invalid seller account response.");
+      if (active) { setCatalogSellers(data.sellers.map(seller => ({ id: seller.id, name: seller.name, storeName: seller.store_name }))); setSellerLoadError(""); }
+    }).catch(cause => { if (active) setSellerLoadError(cause instanceof Error ? cause.message : "Seller accounts could not be loaded."); });
+    return () => { active = false; };
+  }, [view]);
 
   useEffect(() => {
     if (adminDemoMode) return;
@@ -281,21 +323,41 @@ export default function MetuskAdmin({ user }: { user: { name: string; email: str
     return () => controller.abort();
   }, [catalogReload]);
 
+  function refreshCatalog() {
+    if (catalogSaving || catalogLoading) return;
+    setCatalogRefreshAnimation(value => value + 1);
+    if (!adminDemoMode) { setCatalogReload(value => value + 1); return; }
+    if (previewUnsaved.current) { setToast("Preview changes have not been saved. Keep this tab open and free some browser storage before refreshing.", "error"); return; }
+    try {
+      const saved = localStorage.getItem(adminPreviewKey);
+      const data = restoreAdminDemo(saved ? JSON.parse(saved) : {});
+      setProducts(data.products); setCategories(data.categories); setCategorySeo(data.categorySeo); setCatalogError("");
+    } catch { setCatalogError("Saved preview could not be refreshed. Browser data has been preserved."); }
+  }
+  useEffect(() => {
+    if (previousView.current === "product-details" && view === "products") refreshCatalog();
+    previousView.current = view;
+  }, [view]);
+
   async function saveCatalog(path: string, method: string, body: unknown) {
     if (catalogSaving || !catalogReady) throw new Error("Wait for the catalogue to load before saving.");
     setCatalogSaving(true);
     try {
       if (adminDemoMode) {
-        const data = saveDemoCatalog(products, categories, path, body, new Date(), categorySeo);
-        setProducts(data.products); setCategories(data.categories); setCategorySeo(data.categorySeo); return;
+        const current = catalogState.current;
+        const data = saveDemoCatalog(current.products, current.categories, path, body, new Date(), current.categorySeo, catalogSellers);
+        catalogState.current = data;
+        setProducts(data.products); setCategories(data.categories); setCategorySeo(data.categorySeo); return data;
       }
       const response = await fetch(path, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       const data: unknown = await response.json();
       if (!response.ok) throw new Error(data && typeof data === "object" && "error" in data ? String(data.error) : "Could not save the catalogue.");
       if (!isCatalogSnapshot(data)) throw new Error("The server returned invalid catalogue data. Refresh before trying again.");
+      catalogState.current = data;
       setProducts(data.products);
       setCategories(data.categories);
       setCategorySeo(data.categorySeo);
+      return data;
     } finally { setCatalogSaving(false); }
   }
 
@@ -311,7 +373,8 @@ export default function MetuskAdmin({ user }: { user: { name: string; email: str
   }
 
   function navigate(next: View, hash = `#${next}`) {
-    window.history.pushState(null, "", hash);
+    setCheckoutId(next === "unfinished-checkouts" ? parseCheckoutLocation(hash) : null);
+    if (window.location.hash !== hash) window.history.pushState(null, "", hash);
     window.scrollTo({ top: 0, behavior: "instant" });
     setView(next);
     setQuery("");
@@ -324,22 +387,25 @@ export default function MetuskAdmin({ user }: { user: { name: string; email: str
     setModal(null);
     if (searchRef.current?.contains(document.activeElement)) searchTriggerRef.current?.focus();
     closeSearch();
-    setEditing(null);
-    setProductName("");
     setProductFormError("");
+    setProductStatusError("");
   }
   useEffect(() => {
     const sync = () => {
       const location = parseCustomerLocation(window.location.hash);
       const productSeller = parseSellerProductsLocation(window.location.hash);
       const sellerLocation = parseSellerDetailsLocation(window.location.hash);
-      const v = productSeller ? "seller-products" : sellerLocation ? "seller-details" : location ? "customer-details" : window.location.hash.slice(1);
+      const productLocation = parseProductDetailsLocation(window.location.hash);
+      const checkoutLocation = parseCheckoutLocation(window.location.hash);
+      setCheckoutId(checkoutLocation);
+      const v = checkoutLocation ? "unfinished-checkouts" : productLocation ? "product-details" : productSeller ? "seller-products" : sellerLocation ? "seller-details" : location ? "customer-details" : window.location.hash.slice(1);
+      if (productLocation) setProductId(productLocation);
       if (location) { setCustomerId(location.id); setCustomerTab(location.tab); }
       if (productSeller) { setSellerId(productSeller); window.scrollTo({ top: 0, behavior: "instant" }); }
       if (sellerLocation) { setSellerId(sellerLocation.id); setSellerTab(sellerLocation.tab); window.scrollTo({ top: 0, behavior: "instant" }); }
       if (validViews.includes(v)) {
         setView(v as View);
-        if (v === "new-product") { setEditing(null); setProductName(""); }
+        if (v === "products" || v === "product-details" || v === "categories") setGroups((current) => current.includes("Products") ? current : [...current, "Products"]);
         if (v === "customer-dashboard" || v === "customers" || v === "customer-details") setGroups((current) => current.includes("Customers") ? current : [...current, "Customers"]);
         if (v === "all-sellers" || v.startsWith("seller-")) setGroups((current) => current.includes("Sellers") ? current : [...current, "Sellers"]);
         if (v === "payments" || v.startsWith("payment-")) setGroups((current) => current.includes("Payments") ? current : [...current, "Payments"]);
@@ -376,7 +442,7 @@ export default function MetuskAdmin({ user }: { user: { name: string; email: str
       }
     } catch {
       setCatalogLoading(false); setCatalogError("Saved preview could not be loaded. Browser data has been preserved.");
-      setToast("Saved preview could not be loaded. Browser data has been preserved.");
+      setToast("Saved preview could not be loaded. Browser data has been preserved.", "error");
     }
     setReady(true);
     return () => window.removeEventListener("hashchange", sync);
@@ -387,7 +453,8 @@ export default function MetuskAdmin({ user }: { user: { name: string; email: str
       const legacy = JSON.parse(localStorage.getItem("metusk-admin-preview-v1") || "{}");
       const demo = adminDemoMode && demoAsOf && customerData?.source === "demo" && licenseStore?.source === "demo" ? { products, categories, categorySeo, demoAsOf, createdCustomers: customerData.customers.filter(isCreatedCustomer), paymentEvents, licenseStore } : {};
       localStorage.setItem(adminPreviewKey, JSON.stringify({ ...legacy, ...demo, profile, theme }));
-    } catch { setToast("Preview changes could not be saved on this device. Keep this tab open to avoid losing unsaved changes."); }
+      previewUnsaved.current = false;
+    } catch { previewUnsaved.current = true; setToast("Preview changes could not be saved on this device. Keep this tab open to avoid losing unsaved changes.", "error"); }
   }, [profile, theme, ready, demoAsOf, products, categories, categorySeo, customerData, paymentEvents, licenseStore]);
   useEffect(() => {
     if (adminDemoMode) return;
@@ -488,6 +555,7 @@ export default function MetuskAdmin({ user }: { user: { name: string; email: str
   }, [mobileNav]);
 
   const availableOrders = customerData?.orders ?? [];
+  const viewedProduct = products.find(product => product.id === productId);
   const paymentService = useMemo(() => {
     if (adminDemoMode) return customerData?.source === "demo" ? createDemoPaymentService(customerData, paymentEvents, event => {
       const next = applyDemoPaymentEvent(customerData, event);
@@ -565,7 +633,11 @@ export default function MetuskAdmin({ user }: { user: { name: string; email: str
         : [...current, group],
     );
   };
-  const pageSize = 6;
+  const pageSize = view === "products" ? productPageSize : 6;
+  const pageProducts = filtered.slice((page - 1) * pageSize, page * pageSize);
+  const selectedOnPage = pageProducts.filter(product => selectedProductIds.includes(product.id)).length;
+  const allPageProductsSelected = pageProducts.length > 0 && selectedOnPage === pageProducts.length;
+  const somePageProductsSelected = selectedOnPage > 0 && !allPageProductsSelected;
   const totalPages = Math.max(
     1,
     Math.ceil(
@@ -588,30 +660,74 @@ export default function MetuskAdmin({ user }: { user: { name: string; email: str
     setTimeout(() => URL.revokeObjectURL(url), 1000);
     setToast(`${name.replaceAll("-", " ")} exported.`);
   }
-  function editProduct(product: Product) {
-    const current = products.find((item) => item.id === product.id);
-    if (!current) { setToast("Reload the catalogue before editing this product."); return; }
-    navigate("new-product");
-    setEditing(current);
-    setProductName(current.name);
+  function viewProduct(product: Product) {
+    setProductId(product.id);
+    navigate("product-details", `#products/${product.id}`);
   }
-  async function saveProduct(e: FormEvent<HTMLFormElement>) {
-    e.preventDefault();
+  async function toggleProductStatus(product: CatalogProduct) {
     if (catalogSaving) return;
-    const form = new FormData(e.currentTarget);
-    const input = { name: form.get("name"), category: form.get("category"), price: form.get("price"), status: form.get("status"), version: editing?.version, seo: seoFromForm(form) };
+    setProductStatusError("");
+    try {
+      await saveCatalog(`/api/admin/products/${encodeURIComponent(product.id)}`, "PATCH", {
+        name: product.name, category: product.category, price: product.price,
+        status: product.status === "Published" ? "Draft" : "Published", version: product.version,
+      });
+      setToast(product.status === "Published" ? "Product moved to Draft." : "Product published in the catalogue.");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Could not change the product status. Please try again.";
+      setProductStatusError(message); setToast(message, "error");
+    }
+  }
+  async function saveProduct(element: HTMLFormElement, files: ProductFiles, product: CatalogProduct | null) {
+    if (catalogSaving || productSaving) return;
+    setProductSaving(true);
+    setToast("");
+    // Keep progress visible when a local save finishes before the first paint.
+    const feedback = new Promise<void>(resolve => window.setTimeout(resolve, 600));
+    const form = new FormData(element);
+    const input = {
+      name: form.get("name"), category: form.get("category"), price: form.get("price"), status: form.get("status"), version: product?.version, seo: seoFromForm(form),
+      sellerId: product?.sellerId ?? String(form.get("sellerId") ?? ""),
+      details: Object.fromEntries(["description", "fileFormats", "software", "dimensions", "marginPrice", "shortDescription", "keywords", "styleCode", "leadTime", "parentSku"].map(key => [key, String(form.get(key) ?? "")])),
+    };
+    let saved: CatalogProduct | undefined;
     setProductFormError("");
     try {
-      catalogInput(input, categories);
-      await saveCatalog(editing ? `/api/admin/products/${encodeURIComponent(editing.id)}` : "/api/admin/products", editing ? "PATCH" : "POST", input);
-      setToast(adminDemoMode ? "Product saved in your preview." : editing ? "Product changes saved to the database." : "Product saved to the database.");
-      navigate("products");
-    } catch (error) { setProductFormError(error instanceof Error ? error.message : "Could not save the product. Check your connection and try again."); }
+      const normalized = catalogInput(input, categories);
+      await validateProductFiles(files);
+      const result = await saveCatalog(product ? `/api/admin/products/${encodeURIComponent(product.id)}` : "/api/admin/products", product ? "PATCH" : "POST", input);
+      saved = result.products.find(row => product ? row.id === product.id : row.name === normalized.name && row.category === normalized.category);
+      if (!saved) throw new Error("Reload the catalogue to find the saved product before uploading files.");
+      if (files.images?.length || files.design || files.removedImageNames?.length) await saveProductFiles(saved.id, files);
+      await feedback;
+      const action = product ? "updated" : "created";
+      if (!adminDemoMode || !previewUnsaved.current) setToast(adminDemoMode ? `Product ${action} on this device.` : `Product ${action} successfully.${files.images?.length || files.design ? " Uploaded files await malware scanning before customer delivery." : ""}`);
+      viewProduct(saved);
+      setProductFormVersion(value => value + 1);
+    } catch (error) {
+      await feedback;
+      const message = error instanceof Error ? error.message : "Could not save the product. Check your connection and try again.";
+      const notification = saved ? `Product details were saved. ${message} ${files.images?.length || files.design ? "Select the files again to retry; this will update the saved product." : "Reload the product and try removing the images again."}` : message;
+      if (saved) {
+        viewProduct(saved);
+        setProductFormVersion(value => value + 1);
+      }
+      setProductFormError(notification); setToast(notification, "error");
+    } finally { setProductSaving(false); }
   }
   async function importProducts(rows: ProductImportRow[]) {
     if (!rows.length || rows.some((row) => row.errors.length || !row.product)) throw new Error("Fix every row before importing products.");
-    await saveCatalog("/api/admin/products/import", "POST", { products: rows.map((row) => row.product) });
-    return rows.length;
+    const body = { products: rows.map(row => row.product) };
+    if (new TextEncoder().encode(JSON.stringify(body)).length > 1024 * 1024) throw new Error("These product details exceed 1 MB after validation. Import fewer rows in this batch.");
+    const result = await saveCatalog("/api/admin/products/import", "POST", body);
+    return rows.map(row => {
+      const saved = result.products.find(product => product.name === row.product!.name && product.category === row.product!.category);
+      if (!saved) throw new Error("Reload the catalogue to find the saved products before uploading files.");
+      return saved;
+    });
+  }
+  async function publishImportedProduct(product: CatalogProduct) {
+    await saveCatalog(`/api/admin/products/${encodeURIComponent(product.id)}`, "PATCH", { name: product.name, category: product.category, price: product.price, status: "Published", version: product.version });
   }
   async function saveCategory(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -624,6 +740,12 @@ export default function MetuskAdmin({ user }: { user: { name: string; email: str
       setModal(null);
       setToast(adminDemoMode ? "Category saved in your preview." : "Category saved to the database.");
     } catch (error) { setCategoryFormError(error instanceof Error ? error.message : "Could not save the category. Check your connection and try again."); }
+  }
+  function openCategoryForm() {
+    setCategoryFormError(""); setCategoryName(""); setModal("new-category");
+  }
+  function openCategorySeo(name: string) {
+    setCategoryFormError(""); setSeoCategory(name); setModal("category-seo");
   }
   async function saveCategorySeo(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -644,6 +766,7 @@ export default function MetuskAdmin({ user }: { user: { name: string; email: str
       name: "Products",
       icon: Package,
       links: [
+        "categories",
         "products",
         "new-product",
       ],
@@ -653,6 +776,10 @@ export default function MetuskAdmin({ user }: { user: { name: string; email: str
       icon: ShoppingBag,
       links: [
         "orders",
+        "payment-invoices",
+        "seller-payouts",
+        "unfinished-checkouts",
+        "wishlist",
       ],
     },
     {
@@ -852,7 +979,7 @@ export default function MetuskAdmin({ user }: { user: { name: string; email: str
                           key={link.label}
                           title="This screen is not implemented"
                           onClick={() =>
-                            setToast(`${link.label} is not implemented yet.`)
+                            setToast(`${link.label} is not implemented yet.`, "error")
                           }
                         >
                           {link.label}
@@ -994,7 +1121,7 @@ export default function MetuskAdmin({ user }: { user: { name: string; email: str
                         .map((p) => (
                           <button
                             key={p.id}
-                            onClick={() => editProduct(p)}
+                            onClick={() => viewProduct(p)}
                           >
                             <Package size={17} />
                             <span>
@@ -1113,8 +1240,10 @@ export default function MetuskAdmin({ user }: { user: { name: string; email: str
           </div>
         </header>
         <main key={view} id="main-content" className={view === "customer-dashboard" ? "ncrm-page" : view === "customer-details" || view === "seller-details" ? "ncustomer-page" : undefined}>
-          {["products", "new-product", "bulk-products"].includes(view) && catalogLoading && <p role="status" className="crm-demo-notice">{adminDemoMode ? "Loading demo catalogue…" : "Loading catalogue from the database…"}</p>}
-          {["products", "new-product", "bulk-products"].includes(view) && catalogError && <div className="payment-error" role="alert"><span>{catalogError}</span><button className="button" onClick={() => adminDemoMode ? window.location.reload() : setCatalogReload((value) => value + 1)}>Reload catalogue</button></div>}
+          {["products", "categories", "product-details", "new-product", "bulk-products"].includes(view) && catalogLoading && <p role="status" className="crm-demo-notice">{adminDemoMode ? "Loading demo catalogue…" : "Loading catalogue from the database…"}</p>}
+          {["products", "categories", "product-details", "new-product", "bulk-products"].includes(view) && catalogError && <div className="payment-error" role="alert"><span>{catalogError}</span><button className="button" onClick={() => adminDemoMode ? window.location.reload() : setCatalogReload((value) => value + 1)}>Reload catalogue</button></div>}
+          {["products", "product-details"].includes(view) && productStatusError && <p className="bulk-error" role="alert">{productStatusError}</p>}
+          {(["orders", "unfinished-checkouts"].includes(view)) && availableOrders.some(order => order.email.endsWith("@sample.metusk.invalid")) && <p className="payment-action-note" role="status">Preview orders for UI testing · No payment or payout has been processed.</p>}
           {commerceError && <div className="payment-error" role="alert"><span>{commerceError}</span><button className="button" onClick={() => setCommerceReload(n => n + 1)}>Reload backend</button></div>}
           {(view === "dashboard" || view === "analytics") && <LiveAnalytics title={view === "analytics" ? "Analytics overview" : undefined} name={profile.name} customers={customerData} categories={categories} products={products} onCategory={category => { navigate("products"); setCategory(category); }} />}
           {view === "seller-kyc" && <SellerKycAdmin onToast={setToast} />}
@@ -1124,7 +1253,14 @@ export default function MetuskAdmin({ user }: { user: { name: string; email: str
           {view === "seller-settings" && <SellerSettings onReviewKyc={() => navigate("seller-kyc")} />}
           {view === "seller-earnings" && <SellerSettings section="earnings" onReviewKyc={() => navigate("seller-kyc")} />}
           {view === "seller-payouts" && <SellerSettings section="payouts" onReviewKyc={() => navigate("seller-kyc")} />}
-          {view === "bulk-products" && catalogReady && <BulkProducts products={products} categories={categories} onBack={() => navigate("products")} onImport={importProducts} onDownload={download} />}
+          {view === "bulk-products" && catalogReady && <BulkProducts products={products} categories={categories} sellers={catalogSellers} sellerError={sellerLoadError} onPublish={publishImportedProduct} onBack={() => navigate("products")} onImport={importProducts} />}
+          {view === "categories" && catalogReady && <Categories categories={categories} products={products} seo={categorySeo} saving={catalogSaving} onAdd={openCategoryForm} onSeo={openCategorySeo} onProducts={name => { navigate("products"); setCategory(name); }} />}
+          {view === "product-details" && catalogReady && (viewedProduct
+            ? <>
+              <ProductForm key={`${viewedProduct.id}:${productFormVersion}`} product={viewedProduct} categories={categories} sellers={catalogSellers} sellerError={sellerLoadError} ready={catalogReady} saving={catalogSaving || productSaving} error={productFormError} onBack={() => navigate("products")} onSave={(form, files) => saveProduct(form, files, viewedProduct)} />
+              {!adminDemoMode && <ProductAssets key={viewedProduct.id} productId={viewedProduct.id} />}
+            </>
+            : <div className="card empty-state"><Package size={32} /><h1>Product not found</h1><p>This product is no longer in your catalogue.</p><button type="button" className="button" onClick={() => navigate("products")}>Product List</button></div>)}
           {view === "products" && (
             <>
               <div className="page-heading">
@@ -1137,9 +1273,6 @@ export default function MetuskAdmin({ user }: { user: { name: string; email: str
                   <p>Manage the designs behind your marketplace.</p>
                 </div>
                 <div className="heading-actions product-heading-actions">
-                  <button className="button" disabled={!catalogReady || catalogSaving} onClick={() => { setCategoryFormError(""); setCategoryName(""); setModal("new-category"); }}><Plus size={16} />Add category</button>
-                  <button className="button" disabled={!catalogReady || catalogSaving || !categories.length} onClick={() => { setCategoryFormError(""); setSeoCategory(categories[0]); setModal("category-seo"); }}><Globe size={16} />Category SEO</button>
-                  <button className="icon-button" aria-label="Refresh catalogue" disabled={catalogLoading || catalogSaving} onClick={() => setCatalogReload((value) => value + 1)}><RefreshCw size={17} /></button>
                   <button
                     className="button"
                     disabled={!catalogReady}
@@ -1208,18 +1341,25 @@ export default function MetuskAdmin({ user }: { user: { name: string; email: str
               </section>
               <section className="card list-card">
                 <div className="list-toolbar">
-                  <label className="search-field">
-                    <Search size={18} />
-                    <input
-                      placeholder="Search products…"
-                      aria-label="Search products"
-                      value={query}
-                      onChange={(e) => {
-                        setQuery(e.target.value);
-                        setPage(1);
-                      }}
-                    />
-                  </label>
+                  <div className="product-search-controls">
+                    <button className="icon-button" aria-label="Refresh catalogue" title="Refresh catalogue" disabled={catalogLoading || catalogSaving} onClick={refreshCatalog}><RefreshCw key={catalogRefreshAnimation} className={catalogRefreshAnimation ? "catalog-refresh-animate" : undefined} size={17} /></button>
+                    <label className="search-field">
+                      <Search size={18} />
+                      <input
+                        placeholder="Search products…"
+                        aria-label="Search products"
+                        value={query}
+                        onChange={(e) => {
+                          setQuery(e.target.value);
+                          setPage(1);
+                        }}
+                      />
+                    </label>
+                  </div>
+                  <div className="product-selection-summary">
+                    <span className="caption" role="status">{selectedOnPage} selected</span>
+                    {selectedOnPage > 0 && <button type="button" className="subtle-button" aria-label="Clear product selection" onClick={() => setSelectedProductIds([])}><X size={15} aria-hidden="true" /></button>}
+                  </div>
                   <div className="filter-controls">
                     <select
                       aria-label="Filter category"
@@ -1264,6 +1404,7 @@ export default function MetuskAdmin({ user }: { user: { name: string; email: str
                   <table className="data-table product-table">
                     <thead>
                       <tr>
+                        <th className="selection-cell" scope="col"><input type="checkbox" className="product-selection-checkbox" aria-label="Select all products on this page" aria-checked={somePageProductsSelected ? "mixed" : allPageProductsSelected} checked={allPageProductsSelected} ref={node => { if (node) node.indeterminate = somePageProductsSelected; }} disabled={!catalogReady || catalogSaving || !pageProducts.length} onChange={event => { const checked = event.currentTarget.checked; setSelectedProductIds(current => updateProductSelection(current, pageProducts.map(product => product.id), checked)); }} /></th>
                         <th>Product</th>
                         <th>Category</th>
                         <th>Price</th>
@@ -1273,23 +1414,22 @@ export default function MetuskAdmin({ user }: { user: { name: string; email: str
                       </tr>
                     </thead>
                     <tbody>
-                      {filtered
-                        .slice((page - 1) * pageSize, page * pageSize)
-                        .map((p) => (
-                          <tr key={p.id}>
+                      {pageProducts.map((p) => (
+                          <tr key={p.id} className={selectedProductIds.includes(p.id) ? "is-selected" : undefined}>
+                            <td className="selection-cell"><input type="checkbox" className="product-selection-checkbox" aria-label={`Select ${p.name} (${p.id})`} checked={selectedProductIds.includes(p.id)} disabled={!catalogReady || catalogSaving} onChange={event => { const checked = event.currentTarget.checked; setSelectedProductIds(current => updateProductSelection(current, [p.id], checked)); }} /></td>
                             <td>
                               <div className="product-cell">
-                                <Pattern color={p.color} small />
+                                <ProductImage key={`${p.id}:${catalogRefreshAnimation}`} product={p} />
                                 <div>
                                   <button
                                     className="text-button semibold"
                                     onClick={() => {
-                                      editProduct(p);
+                                      viewProduct(p);
                                     }}
                                   >
                                     {p.name}
                                   </button>
-                                  <small>{p.id}</small>
+                                  <small>{p.details?.sku || p.id}</small>
                                 </div>
                               </div>
                             </td>
@@ -1297,23 +1437,13 @@ export default function MetuskAdmin({ user }: { user: { name: string; email: str
                             <td className="semibold">{money(p.price)}</td>
                             <td>{p.sales}</td>
                             <td>
-                              <span
-                                className={`status ${p.status.toLowerCase()}`}
-                              >
-                                <i />
-                                {p.status}
-                              </span>
+                              <ProductStatus product={p} disabled={!catalogReady || catalogSaving} onToggle={() => void toggleProductStatus(p)} />
                             </td>
                             <td>
-                              <button
-                                className="subtle-button"
-                                aria-label={`Edit ${p.name}`}
-                                onClick={() => {
-                                  editProduct(p);
-                                }}
-                              >
-                                <Pencil size={16} />
-                              </button>
+                              <div className="product-row-actions">
+                                <button type="button" className="subtle-button" aria-label={`View details for ${p.name}`} onClick={() => viewProduct(p)}><Eye size={16} aria-hidden="true" />View details</button>
+                                <button type="button" className="subtle-button" aria-label={`Edit ${p.name}`} disabled={catalogSaving} onClick={() => viewProduct(p)}><Pencil size={16} aria-hidden="true" />Edit</button>
+                              </div>
                             </td>
                           </tr>
                         ))}
@@ -1324,7 +1454,7 @@ export default function MetuskAdmin({ user }: { user: { name: string; email: str
                   <div className="empty-state">
                     <Search size={28} />
                     <h3>{products.length ? "No products found" : "Your catalogue is ready"}</h3>
-                    <p>{products.length ? "Try another search or clear your filters." : "Add your first product or import a CSV. Products are saved to your workspace database."}</p>
+                    <p>{products.length ? "Try another search or clear your filters." : "Add your first product or import a CSV file. Products are saved to your workspace database."}</p>
                     <button
                       className="button"
                       onClick={() => {
@@ -1340,121 +1470,20 @@ export default function MetuskAdmin({ user }: { user: { name: string; email: str
               </section>
             </>
           )}
-          {view === "new-product" && (
+          {view === "new-product" && <ProductForm product={null} categories={categories} sellers={catalogSellers} sellerError={sellerLoadError} ready={catalogReady} saving={catalogSaving || productSaving} error={productFormError} onBack={() => navigate("products")} onSave={(form, files) => saveProduct(form, files, null)} />}
+          {view === "unfinished-checkouts" && <UnfinishedCheckouts checkoutId={checkoutId} onOpen={id => { setCheckoutId(id); navigate("unfinished-checkouts", id ? `#unfinished-checkouts/${id}` : "#unfinished-checkouts"); }} onProduct={id => { setProductId(id); navigate("product-details", `#products/${id}`); }} csrfToken={csrfToken} onCustomer={openCustomer} onOrder={id => { const order = availableOrders.find(order => order.id === id); if (order) setSelectedOrder(order); else setToast("Order not found. Refresh the workspace and try again.", "error"); }} onExport={download} />}
+          {view === "wishlist" && (
             <>
-              <div className="page-heading">
-                <div>
-                  <button
-                    className="back-button"
-                    onClick={() => navigate("products")}
-                  >
-                    <ArrowLeft size={15} />
-                    Products
-                  </button>
-                  <h1>{editing ? "Edit Product" : "New Product"}</h1>
-                  <p>A new design. A new possibility.</p>
-                </div>
-              </div>
-              <form
-                key={editing?.id ?? "new"}
-                onSubmit={saveProduct}
-                className="product-form"
-                aria-busy={catalogSaving}
-              >
-                <div className="product-form-main">
-                <section className="card">
-                  <h2>Basic information</h2>
-                  <p className="muted caption">
-                    Add the details customers will see in your catalogue.
-                  </p>
-                  <label>
-                    Product name
-                    <input
-                      name="name"
-                      defaultValue={editing?.name}
-                      onChange={event => setProductName(event.target.value)}
-                      placeholder="e.g. Royal Floral Hotfix"
-                      required
-                      maxLength={100}
-                      disabled={catalogSaving}
-                    />
-                  </label>
-                  <div className="form-columns">
-                    <label>
-                      Category
-                      <select
-                        name="category"
-                        defaultValue={editing?.category ?? categories[0]}
-                        disabled={!catalogReady || catalogSaving}
-                        required
-                      >
-                        {categories.map((c) => (
-                          <option key={c}>{c}</option>
-                        ))}
-                      </select>
-                    </label>
-                    <label>
-                      Price (INR)
-                      <input
-                        name="price"
-                        defaultValue={editing?.price ?? ""}
-                        type="number"
-                        min="0"
-                        max="1000000"
-                        step="0.01"
-                        placeholder="0.00"
-                        required
-                        disabled={catalogSaving}
-                      />
-                    </label>
-                  </div>
-                  <div className="form-info">
-                    <CircleHelp size={18} />
-                    <p>
-                      {adminDemoMode ? "Catalogue changes stay in your preview on this device." : "Catalogue details are saved to your workspace database."}
-                      Edit a saved product to manage its private files and seller ownership.
-                    </p>
-                  </div>
-                </section>
-                <section className="card" aria-label="Product SEO">
-                  <h2>Search engine optimization (SEO)</h2>
-                  <SeoFields name={productName} seo={editing?.seo} kind="products" disabled={catalogSaving} />
-                </section>
-                </div>
-                <section className="card">
-                  <h2>Publishing</h2>
-                  <label>
-                    Status
-                    <select
-                      name="status"
-                      defaultValue={editing?.status ?? "Draft"}
-                      disabled={catalogSaving}
-                    >
-                      <option>Draft</option>
-                      <option>Published</option>
-                    </select>
-                  </label>
-                  <p className="muted caption">
-                    Published products are marked ready in this catalogue. Website publishing is a separate integration.
-                  </p>
-                  {productFormError && <p className="bulk-error" role="alert">{productFormError}</p>}
-                  <div className="form-actions">
-                    <button
-                      type="button"
-                      className="button"
-                      disabled={catalogSaving}
-                      onClick={() => navigate("products")}
-                    >
-                      Cancel
-                    </button>
-                    <button type="submit" className="button primary" disabled={!catalogReady || catalogSaving}>
-                      <Check size={16} />
-                      {catalogSaving ? "Saving…" : editing ? "Save changes" : "Create product"}
-                    </button>
-                  </div>
-                </section>
-              </form>
-              {editing && !adminDemoMode && <ProductAssets productId={editing.id} />}
+              <div className="page-heading"><div>
+                <div className="breadcrumb">Orders <ChevronRight size={13} />{viewNames[view]}</div>
+                <h1>{viewNames[view]}</h1>
+                <p>Products customers have saved for later.</p>
+              </div></div>
+              <section className="card"><div className="empty-state">
+                <ShoppingBag size={32} aria-hidden="true" />
+                <h2>{viewNames[view]} setup pending</h2>
+                <p>This page is ready for design. Data integration and actions will be added next.</p>
+              </div></section>
             </>
           )}
           {view === "orders" && (
@@ -1469,7 +1498,7 @@ export default function MetuskAdmin({ user }: { user: { name: string; email: str
                   <p>Every order, with the details that matter.</p>
                 </div>
                 <div className="heading-actions"><button className="button primary" disabled={adminDemoMode || !customerData} title={adminDemoMode ? "Demo orders are shown in preview" : undefined} onClick={() => setModal("new-order")}><Plus size={16} />Create order</button>{!adminDemoMode && <button className="button" disabled={!csrfToken} onClick={async () => {
-                  try { const response = await fetch("/api/admin/payments/reconcile", { method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken }, body: "{}" }); const result = await response.json(); if (!response.ok) throw new Error(result.error); setCommerceReload(n => n + 1); setCatalogReload(n => n + 1); setToast(result.errors?.length ? result.errors.join(" ") : `${result.reconciled} payment records reconciled.`); } catch (error) { setToast(error instanceof Error ? error.message : "Reconciliation failed."); }
+                  try { const response = await fetch("/api/admin/payments/reconcile", { method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken }, body: "{}" }); const result = await response.json(); if (!response.ok) throw new Error(result.error); setCommerceReload(n => n + 1); setCatalogReload(n => n + 1); setToast(result.errors?.length ? result.errors.join(" ") : `${result.reconciled} payment records reconciled.`, result.errors?.length ? "error" : "success"); } catch (error) { setToast(error instanceof Error ? error.message : "Reconciliation failed.", "error"); }
                 }}><RefreshCw size={16} />Reconcile payments</button>}
                 <button
                   className="button"
@@ -1541,8 +1570,8 @@ export default function MetuskAdmin({ user }: { user: { name: string; email: str
                   <table className="data-table">
                     <thead>
                       <tr>
-                        <th>Order</th>
                         <th>Customer</th>
+                        <th>Order ID</th>
                         <th>Date</th>
                         <th>Amount</th>
                         <th>Payment</th>
@@ -1554,14 +1583,6 @@ export default function MetuskAdmin({ user }: { user: { name: string; email: str
                         .slice((page - 1) * pageSize, page * pageSize)
                         .map((o) => (
                           <tr key={o.id}>
-                            <td>
-                              <button
-                                className="link-button"
-                                onClick={() => setSelectedOrder(o)}
-                              >
-                                #{o.id}
-                              </button>
-                            </td>
                             <td>
                               <div className="customer-cell">
                                 <span
@@ -1579,9 +1600,15 @@ export default function MetuskAdmin({ user }: { user: { name: string; email: str
                               </div>
                             </td>
                             <td>
-                              {new Date(
-                                `${o.date}T12:00:00`,
-                              ).toLocaleDateString("en-GB", {
+                              <button
+                                className="text-button order-reference"
+                                onClick={() => setSelectedOrder(o)}
+                              >
+                                #{o.id}
+                              </button>
+                            </td>
+                            <td>
+                              {new Date(o.date).toLocaleDateString("en-GB", {
                                 day: "2-digit",
                                 month: "short",
                                 year: "numeric",
@@ -1589,6 +1616,7 @@ export default function MetuskAdmin({ user }: { user: { name: string; email: str
                             </td>
                             <td className="semibold">{money(o.amount)}</td>
                             <td>
+                              <strong className="prepaid-label">Prepaid</strong>
                               <span
                                 className={`status ${o.status.toLowerCase()}`}
                               >
@@ -1626,7 +1654,7 @@ export default function MetuskAdmin({ user }: { user: { name: string; email: str
             customerData && activeCustomer ? <CustomerDetails key={activeCustomer.id} customer={activeCustomer} data={customerData} tab={customerTab} onTabChange={(tab) => openCustomer(activeCustomer.id, tab)} onOrder={(id) => setSelectedOrder(availableOrders.find((order) => order.id === id) ?? null)} /> : customerData ? <div className="empty-state"><UserRound size={32} /><h3>Customer not found</h3><p>This customer was not found in the database.</p><button className="button" onClick={() => openCustomers()}>View customers</button></div> : <p role="status">Loading customer details…</p>
           )}
           {(view === "payments" || view === "payment-transactions" || view === "payment-refunds" || view === "payment-invoices") && (
-            <PaymentWorkspace view={view} service={paymentService} gatewayMode={gatewayMode} merchant={profile.workspace} onNavigate={navigate} onViewCustomer={openCustomer} onViewOrder={(id) => { const order = availableOrders.find((order) => order.id === id); if (order) setSelectedOrder(order); else setToast("Order not found. Refresh the payment list and try again."); }} onExport={download} onToast={setToast} />
+            <PaymentWorkspace view={view} service={paymentService} gatewayMode={gatewayMode} merchant={profile.workspace} onNavigate={navigate} onViewCustomer={openCustomer} onViewOrder={(id) => { const order = availableOrders.find((order) => order.id === id); if (order) setSelectedOrder(order); else setToast("Order not found. Refresh the payment list and try again.", "error"); }} onExport={download} onToast={setToast} />
           )}
           {(view === "licenses" || view === "license-packages") && (
             <LicenseWorkspace view={view} data={customerData} store={licenseStore} onChange={setLicenseStore} onNavigate={navigate} onCustomer={openCustomer} onOrder={(id) => { const order = availableOrders.find((order) => order.id === id); if (order) setSelectedOrder(order); }} onExport={download} onToast={setToast} />
@@ -1745,7 +1773,7 @@ export default function MetuskAdmin({ user }: { user: { name: string; email: str
                     const email = String(form.get("email")).trim();
                     const workspace = String(form.get("workspace")).trim();
                     if (!name || !email || !workspace) {
-                      setToast("Please complete all fields.");
+                      setToast("Please complete all fields.", "error");
                       return;
                     }
                     setProfile({ name, email, workspace });
@@ -1845,21 +1873,7 @@ export default function MetuskAdmin({ user }: { user: { name: string; email: str
           )}
         </main>
       </div>
-      {toast && (
-        <div className="toast" role="status">
-          <span>
-            <Check size={17} />
-          </span>
-          {toast}
-          <button
-            className="subtle-button"
-            aria-label="Dismiss notification"
-            onClick={() => setToast("")}
-          >
-            <X size={15} />
-          </button>
-        </div>
-      )}
+      {toast && <Toast message={toast.message} tone={toast.tone} onDismiss={() => setToast("")} />}
       {modal === "new-category" && <Modal title="Add category" onClose={() => setModal(null)} preventClose={catalogSaving}>
         <form className="customer-create-form" onSubmit={saveCategory} aria-busy={catalogSaving}>
           <p className="muted caption">Categories are shared by all products in this workspace.</p>
@@ -1976,7 +1990,7 @@ export default function MetuskAdmin({ user }: { user: { name: string; email: str
               <ArrowDownToLine size={16} />
               Export order
             </button>
-            {!adminDemoMode && selectedOrder.status === "Pending" && <button className="button" onClick={async () => { try { const result = await commerceRequest<{ providerOrderId: string; mode: string }>(`/api/admin/orders/${selectedOrder.id}/checkout`, {}); setToast(`Razorpay ${result.mode} checkout ready: ${result.providerOrderId}`); } catch (error) { setToast(error instanceof Error ? error.message : "Checkout could not be prepared."); } }}>Prepare checkout</button>}
+            {!adminDemoMode && selectedOrder.status === "Pending" && <button className="button" onClick={async () => { try { const result = await commerceRequest<{ providerOrderId: string; mode: string }>(`/api/admin/orders/${selectedOrder.id}/checkout`, {}); setToast(`Razorpay ${result.mode} checkout ready: ${result.providerOrderId}`); } catch (error) { setToast(error instanceof Error ? error.message : "Checkout could not be prepared.", "error"); } }}>Prepare checkout</button>}
             <button
               className="button primary"
               data-close-dialog
