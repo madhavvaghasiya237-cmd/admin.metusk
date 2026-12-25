@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import type { Pool, PoolClient } from "pg";
 import { categories as defaultCategories } from "./data.ts";
-import { CatalogError, catalogInput, catalogName, catalogSeo, assignCatalogSeo, catalogDetails, generatedProductSku, generatedDesignCodes } from "./catalog.ts";
+import { CatalogError, catalogInput, catalogName, catalogSeo, assignCatalogSeo, catalogDetails, generatedProductSku, generatedDesignCodes, changeCatalogCategory, categoryDetails } from "./catalog.ts";
 import type { CatalogSnapshot, CatalogSeo, CatalogDetails } from "./catalog.ts";
 import { productImportRowLimit } from "./product-import.ts";
 
@@ -78,7 +78,8 @@ export class CatalogStore {
         title TEXT NOT NULL, description TEXT NOT NULL, slug TEXT NOT NULL, image_alt TEXT NOT NULL,
         version INTEGER NOT NULL CHECK(version > 0), PRIMARY KEY(kind,entity_id), UNIQUE(kind,slug)
       )`);
-      for (const name of defaultCategories) {
+      await this.query(connection, "CREATE TABLE IF NOT EXISTS metusk_catalog_category_details(name TEXT PRIMARY KEY REFERENCES metusk_catalog_category(name),details TEXT NOT NULL)");
+      for (const name of (await this.categoryNames(connection)).length ? [] : defaultCategories) {
         await this.query(connection, "INSERT INTO metusk_catalog_category(name, name_key, created_at) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING", [name, name.toLowerCase(), new Date().toISOString()]);
       }
       for (const kind of ["product", "category"] as const) {
@@ -106,15 +107,17 @@ export class CatalogStore {
 
   async categories() { return this.run((connection) => this.categoryNames(connection)); }
 
-  async snapshot(): Promise<CatalogSnapshot> {
-    return this.run(async (connection) => {
+  async snapshot(): Promise<CatalogSnapshot> { return this.run(connection => this.readSnapshot(connection)); }
+
+  private async readSnapshot(connection: Connection): Promise<CatalogSnapshot> {
       // shortcut: existing screens filter the full catalogue locally; move filtering/pagination to the API before 5,000 products.
       const rows = await this.query<Row & { seller_id: string | null }>(connection, "SELECT p.*,owner.seller_id,COALESCE(s.sales,0) AS sales FROM metusk_catalog_product p LEFT JOIN metusk_product_seller owner ON owner.product_id=p.id LEFT JOIN metusk_catalog_sales s ON s.product_id=p.id ORDER BY p.created_at DESC,p.id");
       const categories = await this.categoryNames(connection);
       const seo = await this.query<SeoRow>(connection, "SELECT * FROM metusk_catalog_seo");
       const details = new Map((await this.query<{ product_id: string; details: string }>(connection, "SELECT * FROM metusk_catalog_details")).map(row => [row.product_id, catalogDetails(JSON.parse(row.details))]));
       const productSeo = new Map(seo.filter(row => row.kind === "product").map(row => [row.entity_id, seoFromRow(row)]));
-      const categorySeo = Object.fromEntries(seo.filter(row => row.kind === "category").map(row => [row.entity_id, { ...seoFromRow(row), version: row.version }]));
+      const categoryInfo = new Map((await this.query<{ name: string; details: string }>(connection, "SELECT * FROM metusk_catalog_category_details")).map(row => [row.name, categoryDetails(JSON.parse(row.details))]));
+      const categorySeo = Object.fromEntries(seo.filter(row => row.kind === "category").map(row => [row.entity_id, { ...seoFromRow(row), version: row.version, ...(categoryInfo.has(row.entity_id) ? { details: categoryInfo.get(row.entity_id)! } : {}) }]));
       return { source: "database", categories, categorySeo, products: rows.map((row) => ({
         id: row.id, name: row.name, category: row.category, price: row.price_paise / 100, status: row.status,
         sales: row.sales, color: ["blue", "purple", "green", "pink"][Math.max(0, categories.indexOf(row.category)) % 4],
@@ -123,29 +126,41 @@ export class CatalogStore {
         details: details.get(row.id),
         ...(row.seller_id ? { sellerId: row.seller_id } : {}),
       })) };
-    });
   }
 
-  async addCategory(value: unknown, seoValue?: unknown) {
-    const name = catalogName(value, "category name", 80);
-    if (name.toLowerCase() === "all") throw new CatalogError("All is reserved for catalogue filters. Choose a different category name.");
-    await this.run(async connection => {
-      const rows = await this.query<{ slug: string }>(connection, "SELECT slug FROM metusk_catalog_seo WHERE kind='category'");
-      const seo = assignCatalogSeo(seoValue === undefined ? undefined : catalogSeo(seoValue, name), name, new Set(rows.map(row => row.slug)));
-      await this.query(connection, "INSERT INTO metusk_catalog_category(name,name_key,created_at) VALUES ($1,$2,$3)", [name, name.toLowerCase(), new Date().toISOString()]);
-      await this.writeSeo(connection, "category", name, seo);
-    }, true);
-  }
+  async addCategory(value: unknown, seoValue?: unknown, details?: unknown) { await this.changeCategory({ name: value, seo: seoValue, details }); }
 
   async updateCategorySeo(value: unknown) {
-    if (!value || typeof value !== "object") throw new CatalogError("Choose a category to edit.");
-    const input = value as Record<string, unknown>, name = catalogName(input.name, "category name", 80);
-    if (!Number.isSafeInteger(input.version) || Number(input.version) < 1 || input.seo === undefined) throw new CatalogError("Reload the category before saving SEO changes.");
-    const seo = catalogSeo(input.seo, name);
+    if (!value || typeof value !== "object" || !("version" in value)) throw new CatalogError("Reload the category before saving changes.");
+    await this.changeCategory(value);
+  }
+
+  async deleteCategory(value: unknown) { await this.changeCategory(value, true); }
+
+  private async changeCategory(value: unknown, deleting = false) {
     await this.run(async connection => {
-      const rows = await this.query(connection, `UPDATE metusk_catalog_seo SET title=$1,description=$2,slug=$3,image_alt=$4,version=version+1
-        WHERE kind='category' AND entity_id=$5 AND version=$6 RETURNING entity_id`, [seo.title, seo.description, seo.slug, seo.imageAlt, name, Number(input.version)]);
-      if (!rows.length) throw new CatalogError("This category changed or no longer exists. Reload the catalogue before editing again.", 409);
+      if (!(connection instanceof DatabaseSync)) await this.query(connection, "SELECT name FROM metusk_catalog_category ORDER BY name FOR UPDATE");
+      const before = await this.readSnapshot(connection), now = new Date();
+      const next = changeCatalogCategory(before, value, deleting, now);
+      const input = value as { name: string; previousName?: string; version?: number }, name = input.name.trim(), previousName = (input.previousName ?? name).trim();
+      const editing = input.version !== undefined;
+      if (!deleting && editing && name !== previousName && name.toLowerCase() === previousName.toLowerCase()) await this.query(connection, "UPDATE metusk_catalog_category SET name_key=$1 WHERE name=$2", [`renaming-${randomUUID()}`, previousName]);
+      if (!deleting && editing && name !== previousName) await this.query(connection, "INSERT INTO metusk_catalog_category(name,name_key,created_at) SELECT $1,$2,created_at FROM metusk_catalog_category WHERE name=$3", [name, name.toLowerCase(), previousName]);
+      if (!deleting && !editing) await this.query(connection, "INSERT INTO metusk_catalog_category(name,name_key,created_at) VALUES ($1,$2,$3)", [name, name.toLowerCase(), now.toISOString()]);
+      if (!deleting && editing && name !== previousName) await this.query(connection, "UPDATE metusk_catalog_product SET category=$1,version=version+1,updated_at=$2 WHERE category=$3", [name, now.toISOString(), previousName]);
+      for (const [key, entry] of Object.entries(next.categorySeo)) {
+        if (before.categorySeo[key] === entry) continue;
+        if (editing && key === name) {
+          const updated = await this.query(connection, `UPDATE metusk_catalog_seo SET entity_id=$1,title=$2,description=$3,slug=$4,image_alt=$5,version=version+1 WHERE kind='category' AND entity_id=$6 AND version=$7 RETURNING entity_id`, [key, entry.title, entry.description, entry.slug, entry.imageAlt, previousName, Number(input.version)]);
+          if (!updated.length) throw new CatalogError("Reload this category before saving changes.", 409);
+        } else await this.writeSeo(connection, "category", key, entry);
+        if (entry.details) await this.query(connection, "INSERT INTO metusk_catalog_category_details(name,details) VALUES ($1,$2) ON CONFLICT(name) DO UPDATE SET details=$2", [key, JSON.stringify(entry.details)]);
+      }
+      if (deleting || editing && name !== previousName) {
+        await this.query(connection, "DELETE FROM metusk_catalog_category_details WHERE name=$1", [previousName]);
+        if (deleting) await this.query(connection, "DELETE FROM metusk_catalog_seo WHERE kind='category' AND entity_id=$1", [previousName]);
+        await this.query(connection, "DELETE FROM metusk_catalog_category WHERE name=$1", [previousName]);
+      }
     }, true);
   }
 

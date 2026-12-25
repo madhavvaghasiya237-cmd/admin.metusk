@@ -6,6 +6,9 @@ import { checkoutTrends } from "../lib/checkout-trends";
 import useReducedMotion from "./use-reduced-motion";
 import { ChevronRight, RefreshCw, Download, Search, ShoppingBag, Eye, Ban, RotateCcw, BarChart3, ArrowUpRight } from "lucide-react";
 import type { UnfinishedCheckout, UnfinishedSnapshot } from "../lib/unfinished-checkouts";
+import { adminDemoMode } from "../lib/admin-demo";
+import { commerceRequest } from "../lib/commerce-client";
+import type { DemoCheckoutSnapshot } from "../lib/workspace-demo";
 import { money } from "../lib/data";
 import Modal from "./modal";
 import UnfinishedCheckoutDetails from "./unfinished-checkout-details";
@@ -17,7 +20,7 @@ export default function UnfinishedCheckouts({ csrfToken, onCustomer, onOrder, on
   csrfToken: string; onCustomer: (id: string) => void; onOrder: (id: string) => void;
   onExport: (name: string, rows: (string | number)[][]) => void;
 }) {
-  const [data, setData] = useState<UnfinishedSnapshot | null>(null), [error, setError] = useState(""), [loading, setLoading] = useState(true), [reload, setReload] = useState(0);
+  const [data, setData] = useState<UnfinishedSnapshot | DemoCheckoutSnapshot | null>(null), [error, setError] = useState(""), [loading, setLoading] = useState(true), [reload, setReload] = useState(0);
   const [search, setSearch] = useState(""), [status, setStatus] = useState("All"), [type, setType] = useState("All"), [channel, setChannel] = useState("All"), [value, setValue] = useState("All"), [from, setFrom] = useState(""), [to, setTo] = useState(""), [sort, setSort] = useState("newest"), [page, setPage] = useState(1);
   const [confirmId, setConfirmId] = useState<string | null>(null), [busy, setBusy] = useState(false), [report, setReport] = useState(false), [message, setMessage] = useState("");
   useEffect(() => {
@@ -25,10 +28,8 @@ export default function UnfinishedCheckouts({ csrfToken, onCustomer, onOrder, on
     async function load() {
       setLoading(true);
       try {
-        const response = await fetch("/api/admin/unfinished-checkouts", { cache: "no-store", signal: controller.signal });
-        const result = await response.json();
-        if (!response.ok) throw new Error(result.error ?? "Could not load unfinished checkouts.");
-        if (result.source !== "database" || !Array.isArray(result.records)) throw new Error("Invalid checkout response.");
+        const result = await commerceRequest<UnfinishedSnapshot | DemoCheckoutSnapshot>("/api/admin/unfinished-checkouts", undefined, "GET", controller.signal);
+        if (result.source !== (adminDemoMode ? "demo" : "database") || !Array.isArray(result.records)) throw new Error("Invalid checkout response.");
         if (!controller.signal.aborted) { setData(result); setError(""); }
       } catch (e) { if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "Could not load checkouts."); }
       finally { if (!controller.signal.aborted) setLoading(false); }
@@ -52,6 +53,7 @@ export default function UnfinishedCheckouts({ csrfToken, onCustomer, onOrder, on
   function exportRows() { onExport("metusk-unfinished-checkouts", [["Checkout", "Customer", "Email", "Product", "Type", "Value (INR)", "Abandoned (UTC)", "Status", "Recovered (UTC)"], ...filtered.map(r => [r.id, r.customer, r.email, r.product, "Checkout", r.amountPaise / 100, r.abandonedAt, r.status, r.recoveredAt ?? ""])]); }
   async function suppress() {
     if (!confirming || busy) return;
+    if (adminDemoMode) { setError("Demo checkouts are read-only."); return; }
     setBusy(true); setError("");
     try {
       const response = await fetch(`/api/admin/unfinished-checkouts/${confirming.id}/suppression`, { method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken }, body: JSON.stringify({ suppressed: !confirming.suppressed }) });
@@ -102,7 +104,7 @@ export default function UnfinishedCheckouts({ csrfToken, onCustomer, onOrder, on
         <button className="button" onClick={reset}>Reset</button>
       </div>
       {invalidDates && <p className="payment-range-error" role="alert">Choose an end date on or after the start date.</p>}
-      <div className="list-toolbar"><span className="muted caption">{filtered.length} records · Database · INR</span>{data && <span className="muted caption">Updated {date(data.asOf)}</span>}</div>
+      <div className="list-toolbar"><span className="muted caption">{filtered.length} records · {adminDemoMode ? "Demo" : "Database"} · INR</span>{data && <span className="muted caption">Updated {date(data.asOf)}</span>}</div>
       <div className="table-scroll"><table className="data-table"><thead><tr>{["Customer","Items","Type","Cart value","Abandoned","Recovery","Status","Recovered order","Actions"].map(h=><th key={h}>{h}</th>)}</tr></thead><tbody>{visible.map(r=><tr key={r.id}>
         <td><button className="text-button payment-customer" onClick={()=>onCustomer(r.customerId)}><strong>{r.customer}</strong><small>{r.email}</small></button></td><td><span title={r.product}>1</span></td><td>Checkout</td><td>{money(r.amountPaise/100)}</td><td>{date(r.abandonedAt)}</td><td>{r.suppressed ? "Suppressed" : "Not contacted"}</td><td><span className={`payment-badge ${r.status === "Recovered" ? "paid" : r.status === "Expired" ? "failed" : "pending"}`}>{r.status}</span></td><td>{r.status === "Recovered" ? <button className="text-button" onClick={()=>onOrder(r.id)}>View order<ArrowUpRight size={13} /></button> : "—"}</td><td><div className="payment-row-actions"><button className="button" aria-label={`View checkout for ${r.customer}`} onClick={()=>onOpen(r.id)}><Eye size={15} />Details</button>{r.status !== "Recovered" && <button className="button" disabled={!csrfToken} aria-label={`${r.suppressed ? "Resume" : "Suppress"} recovery for ${r.customer}`} onClick={()=>{setConfirmId(r.id);setError("");}}>{r.suppressed ? <RotateCcw size={15} /> : <Ban size={15} />}{r.suppressed ? "Resume" : "Suppress"}</button>}</div></td>
       </tr>)}</tbody></table></div>

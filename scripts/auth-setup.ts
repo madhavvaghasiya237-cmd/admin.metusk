@@ -65,6 +65,7 @@ try {
     let resetToken = "";
     const setupAuth = betterAuth({
       ...authOptions,
+      hooks: undefined, // Terminal provisioning does not use a browser admin session.
       user: { ...authOptions.user, additionalFields: { role: { ...authOptions.user.additionalFields.role, defaultValue: "admin" } } },
       emailAndPassword: {
         ...authOptions.emailAndPassword!,
@@ -92,7 +93,7 @@ try {
         writeFileSync(".openai/local/admin-login.txt", `LOCAL DEVELOPMENT ONLY\nURL: ${authOptions.baseURL}/auth/sign-in-simple/\nEmail: ${email}\nPassword: ${password}\n\nKeep this file private. Production administrators must be created separately.\n`, { mode: 0o600 });
         console.log("Local administrator created. Credentials saved privately in .openai/local/admin-login.txt (Git ignored).");
       } else {
-        console.log("Administrator created. New public accounts require owner approval.");
+        console.log("Administrator created. Additional accounts can be created from Workspace Settings.");
       }
     }
   }

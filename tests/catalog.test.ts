@@ -5,7 +5,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CatalogStore } from "../lib/catalog-store.ts";
-import { CatalogError, isCatalogSnapshot, catalogSeo, seoSlug, generatedProductSku } from "../lib/catalog.ts";
+import { CatalogError, isCatalogSnapshot, catalogSeo, seoSlug, generatedProductSku, categoryDetails, categoryTree } from "../lib/catalog.ts";
+import { categoryDescription } from "../lib/category-description.ts";
 import { createCatalogHandlers } from "../lib/catalog-http.ts";
 import { previewProductImport } from "../lib/product-import.ts";
 
@@ -40,6 +41,90 @@ test("setup is repeatable, starts with an empty real catalogue and persists only
   assert.equal(snapshot.products.length, 0);
   assert.deepEqual([...snapshot.categories].sort(), ["Beads", "Embroidery", "Hotfix", "Jacquard"]);
   assert.equal(isCatalogSnapshot(snapshot), true);
+});
+
+test("category settings, images and tree persist; renaming keeps products and child categories attached", async () => {
+  const image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jGRkAAAAASUVORK5CYII=";
+  const details = categoryDetails({ active: false, featured: true, megaMenu: true, image, rank: 2, link: "/designs/wedding", keywords: "wedding, floral", description: '<h2>Wedding designs</h2><p><b>Editable</b> artwork<br>for creators.</p>' });
+  assert.equal((await handlers().addCategory(request({ name: "Wedding", seo, details }))).status, 201);
+  await store.addCategory("Floral", undefined, { parent: "Wedding", rank: 1 });
+  await store.create([{ ...product, category: "Wedding" }], admin.id);
+  const before = await store.snapshot(), savedProduct = before.products[0];
+  assert.deepEqual(before.categorySeo.Wedding.details, details);
+  const renamed = await handlers().updateCategorySeo(request({ previousName: "Wedding", name: "Occasions", version: 1, seo, details }));
+  assert.equal(renamed.status, 200);
+  const after = await store.snapshot();
+  assert.equal(isCatalogSnapshot(after), true);
+  assert.equal(after.categories.includes("Wedding"), false);
+  assert.equal(after.categorySeo.Occasions.version, 2);
+  assert.equal(after.categorySeo.Floral.details?.parent, "Occasions");
+  assert.equal(after.categorySeo.Floral.version, 2);
+  assert.equal(after.products[0].id, savedProduct.id);
+  assert.equal(after.products[0].category, "Occasions");
+  assert.equal(after.products[0].version, savedProduct.version + 1);
+  await assert.rejects(store.update(savedProduct.id, { ...savedProduct, category: "Occasions" }, admin.id), /changed/);
+  assert.equal((await handlers().updateCategorySeo(request({ name: "Occasions", version: 1, seo, details }))).status, 409);
+  const caseOnly = await handlers().updateCategorySeo(request({ previousName: "Occasions", name: "occasions", version: 2, seo, details }));
+  assert.equal(caseOnly.status, 200);
+  assert.equal((await store.snapshot()).categorySeo.Floral.details?.parent, "occasions");
+  await store.migrate();
+  assert.deepEqual((await store.snapshot()).categorySeo.occasions.details, details);
+});
+
+test("category parents reject cycles and missing parents atomically, while rank orders siblings", async () => {
+  await store.addCategory("Parent", undefined, { rank: 1 });
+  await store.addCategory("Child", undefined, { parent: "Parent", rank: 3 });
+  await store.addCategory("First child", undefined, { parent: "Parent", rank: 1 });
+  const before = await store.snapshot();
+  const rows = categoryTree(before.categories, before.categorySeo), start = rows.findIndex(row => row.name === "Parent");
+  assert.deepEqual(rows.slice(start, start + 3), [{ name: "Parent", depth: 0 }, { name: "First child", depth: 1 }, { name: "Child", depth: 1 }]);
+  for (const parent of ["Parent", "Child", "missing"]) {
+    const response = await handlers().updateCategorySeo(request({ name: "Parent", version: 1, seo: before.categorySeo.Parent, details: { parent } }));
+    assert.equal(response.status, 400);
+    assert.deepEqual(await store.snapshot(), before);
+  }
+  assert.equal((await handlers().addCategory(request({ name: "Orphan", details: { parent: "missing" } }))).status, 400);
+});
+
+test("deleting categories requires admin, origin and current version; used categories stay intact", async () => {
+  await store.addCategory("Parent"); await store.addCategory("Child", undefined, { parent: "Parent" });
+  const body = { name: "Parent", version: 1 };
+  assert.equal((await handlers(null).deleteCategory(request(body))).status, 401);
+  assert.equal((await handlers({ id: "seller", role: "seller" }).deleteCategory(request(body))).status, 403);
+  assert.equal((await handlers().deleteCategory(request(body, "https://attacker.example"))).status, 403);
+  assert.equal((await handlers().deleteCategory(request({ ...body, version: 0 }))).status, 409);
+  assert.equal((await handlers().deleteCategory(request(body))).status, 409);
+  await store.create([product], admin.id);
+  assert.equal((await handlers().deleteCategory(request({ name: "Hotfix", version: 1 }))).status, 409);
+  assert.equal((await handlers().deleteCategory(request({ name: "Child", version: 1 }))).status, 200);
+  assert.equal((await handlers().deleteCategory(request(body))).status, 200);
+  assert.equal((await handlers().deleteCategory(request({ name: "Beads", version: 1 }))).status, 200);
+  await store.migrate();
+  assert.equal((await store.categories()).includes("Beads"), false);
+  for (const name of ["Embroidery", "Jacquard"]) await store.deleteCategory({ name, version: 1 });
+  await assert.rejects(store.deleteCategory({ name: "Hotfix", version: 1 }), /products/);
+});
+
+test("category HTML, links, images, flags and ranks are validated at the API boundary", async () => {
+  for (const details of [{ active: "true" }, { featured: 1 }, { megaMenu: null }, { rank: -1 }, { rank: 1.5 }, { rank: 1000000 }, { rank: "1" }, { link: "javascript:alert(1)" }, { link: "//attacker.example" }, { link: "/\\attacker.example" }, { image: "data:image/svg+xml;base64,PHN2Zz4=" }, { image: "data:image/png;base64,YmFk" }, { description: '<img src="javascript:alert(1)">' }, { description: '<script>alert(1)</script>' }, { description: '<p>not closed' }]) {
+    const response = await handlers().addCategory(request({ name: "Unsafe", details }));
+    assert.equal(response.status, 400, JSON.stringify(details));
+  }
+  assert.equal((await store.categories()).includes("Unsafe"), false);
+  const html = categoryDescription('<p style="color:red" onclick="alert(1)">Safe &amp; sound<br><img src="/image.png" onerror="alert(1)"></p>');
+  assert.equal(html, '<p>Safe &amp; sound<br /><img src="/image.png" /></p>');
+  assert.equal(categoryDescription(html), html);
+  assert.throws(() => categoryDescription('<a href="javascript:alert(1)">click</a>'));
+});
+
+test("the last category remains available and whitespace-only edits preserve its details", async () => {
+  for (const name of ["Beads", "Embroidery", "Jacquard"]) await store.deleteCategory({ name, version: 1 });
+  await assert.rejects(store.deleteCategory({ name: "Hotfix", version: 1 }), /at least one/);
+  await store.updateCategorySeo({ previousName: " Hotfix ", name: " Hotfix ", version: 1, seo: catalogSeo(undefined, "Hotfix"), details: { featured: true } });
+  await store.updateCategorySeo({ name: "Hotfix", version: 2, seo: catalogSeo(undefined, "Hotfix") });
+  const after = await store.snapshot();
+  assert.deepEqual(after.categories, ["Hotfix"]);
+  assert.equal(after.categorySeo.Hotfix.details?.featured, true);
 });
 
 test("products use integer paise, server IDs, server authors and survive reopening the database", async () => {

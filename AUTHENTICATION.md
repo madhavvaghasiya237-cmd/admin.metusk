@@ -1,8 +1,10 @@
 # Admin authentication
 
-The sign-in page is `/auth/sign-in-simple/` and Create account is `/auth/sign-up-simple/`. An unauthenticated request for `/`, including bookmarked dashboard views, redirects to sign-in before rendering the admin workspace. Better Auth validates passwords and database-backed sessions on the server. New registrations receive the server-controlled `pending` role and see `/auth/access-pending/`; only approved `admin` accounts can open the workspace. Client-supplied roles and attempts to promote an account are rejected or ignored by the auth schema.
+The sign-in page is `/auth/sign-in-simple/`. Public registration is closed; the old `/auth/sign-up-simple/` URL redirects to sign-in. Signed-in administrators create accounts from **Settings → Create account** (`#settings/create-account`). These accounts receive the server-controlled `admin` role and can sign in immediately without replacing the creator's session. Existing `pending` accounts still see `/auth/access-pending/`. An unauthenticated request for `/`, including bookmarked dashboard views, redirects to sign-in before rendering the workspace. Better Auth validates passwords and database-backed sessions on the server; client-supplied roles cannot grant access.
 
-The login page has an unchecked **Remember me for 7 days** checkbox. Checked logins use a persistent cookie and a seven-day session. Unchecked logins use a browser-session cookie and expire on the server after eight hours. New registrations also use a browser-session cookie. Browser session-restoration settings can restore session cookies, so the server expiry remains the authoritative limit. Signing out deletes the server session immediately; an old cookie cannot restore it. The workspace rechecks the session on focus and every minute. Login attempts are limited to five per minute and account registrations to three per minute per client IP, with counters kept in the database. Production cookies are HttpOnly, SameSite=Lax and Secure over HTTPS. The app validates the configured origin and does not accept arbitrary redirect destinations.
+The same settings screen lists stored account names, email addresses, roles and original creation dates/times in IST, newest first. It refreshes after account creation. The paginated `GET /api/auth/admin/accounts?page=1` endpoint verifies an active administrator session and returns only those account details and IDs, with private/no-store caching. Credentials and sessions are excluded from the response.
+
+The login page has an unchecked **Remember me for 7 days** checkbox. Checked logins use a persistent cookie and a seven-day session. Unchecked logins use a browser-session cookie and expire on the server after eight hours. Browser session-restoration settings can restore session cookies, so the server expiry remains the authoritative limit. Signing out deletes the server session immediately; an old cookie cannot restore it. The workspace rechecks the session on focus and every minute. Login attempts are limited to five per minute and account creation to three per minute per client IP, with counters kept in the database. Production cookies are HttpOnly, SameSite=Lax and Secure over HTTPS. The app validates the configured origin and does not accept arbitrary redirect destinations.
 
 ## Local setup
 
@@ -51,7 +53,7 @@ npm start
 
 The reverse proxy must replace the `X-Forwarded-For` header with the actual client address and prevent direct public access to the Node origin. Better Auth relies on this address for IP-based throttling. Keep the database persistent and backed up; serverless functions must not use their temporary local filesystem as the auth database.
 
-## Approve a registered account
+## Approve an existing pending account
 
 From a trusted terminal connected to the correct environment:
 
@@ -59,7 +61,7 @@ From a trusted terminal connected to the correct environment:
 npm run auth:approve -- --email person@example.com
 ```
 
-This approves the existing account without changing its password. The account owner can select **Check access** on the pending screen to open the workspace. Signing in before approval always leads to the pending screen. Accounts created with `auth:setup` are approved immediately.
+This approves the existing account without changing its password. The account owner can select **Check access** on the pending screen to open the workspace. Signing in before approval always leads to the pending screen. Accounts created with `auth:setup` or Workspace Settings are approved immediately.
 
 ## Password recovery
 

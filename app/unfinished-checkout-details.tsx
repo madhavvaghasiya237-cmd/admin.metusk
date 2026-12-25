@@ -2,6 +2,9 @@
 import { useEffect, useState } from "react";
 import { ArrowLeft, ArrowUpRight, Ban, Copy, Package, RefreshCw, RotateCcw, Clock3 } from "lucide-react";
 import type { CheckoutDetail } from "../lib/checkout-journey";
+import type { DemoCheckoutDetail } from "../lib/workspace-demo";
+import { adminDemoMode } from "../lib/admin-demo";
+import { commerceRequest } from "../lib/commerce-client";
 import { money } from "../lib/data";
 import Modal from "./modal";
 
@@ -15,19 +18,18 @@ function duration(from: string | undefined, to: string) {
 export default function UnfinishedCheckoutDetails({ id, csrfToken, onBack, onCustomer, onOrder, onProduct }: {
   id: string; csrfToken: string; onBack: () => void; onCustomer: (id:string) => void; onOrder: (id:string) => void; onProduct: (id:string) => void;
 }) {
-  const [data,setData]=useState<CheckoutDetail|null>(null),[error,setError]=useState(""),[loading,setLoading]=useState(true),[reload,setReload]=useState(0),[confirm,setConfirm]=useState(false),[busy,setBusy]=useState(false),[notice,setNotice]=useState("");
+  const [data,setData]=useState<CheckoutDetail|DemoCheckoutDetail|null>(null),[error,setError]=useState(""),[loading,setLoading]=useState(true),[reload,setReload]=useState(0),[confirm,setConfirm]=useState(false),[busy,setBusy]=useState(false),[notice,setNotice]=useState("");
   useEffect(()=>{
     const controller=new AbortController();
     async function load(){setLoading(true);try{
-      const response=await fetch(`/api/admin/unfinished-checkouts/${encodeURIComponent(id)}`,{cache:"no-store",signal:controller.signal}),result=await response.json();
-      if(!response.ok)throw new Error(result.error??"Could not load checkout.");
-      if(result.source!=="database"||result.record?.id!==id||!Array.isArray(result.events))throw new Error("Invalid checkout details.");
+      const result=await commerceRequest<CheckoutDetail|DemoCheckoutDetail>(`/api/admin/unfinished-checkouts/${encodeURIComponent(id)}`,undefined,"GET",controller.signal);
+      if(result.source!==(adminDemoMode?"demo":"database")||result.record?.id!==id||!Array.isArray(result.events))throw new Error("Invalid checkout details.");
       if(!controller.signal.aborted){setData(result);setError("");}
     }catch(e){if(!controller.signal.aborted)setError(e instanceof Error?e.message:"Could not load checkout.");}finally{if(!controller.signal.aborted)setLoading(false);}}
     void load();const timer=setInterval(load,30000);return()=>{controller.abort();clearInterval(timer);};
   },[id,reload]);
   async function copy(value:string){try{await navigator.clipboard.writeText(value);setNotice("Copied to clipboard.");}catch{setNotice("Could not copy. Select and copy the text manually.");}}
-  async function save(){if(!data)return;setBusy(true);try{
+  async function save(){if(!data)return;if(adminDemoMode){setError("Demo checkouts are read-only.");return;}setBusy(true);try{
     const response=await fetch(`/api/admin/unfinished-checkouts/${id}/suppression`,{method:"POST",headers:{"Content-Type":"application/json","X-CSRF-Token":csrfToken},body:JSON.stringify({suppressed:!data.record.suppressed})}),result=await response.json();
     if(!response.ok)throw new Error(result.error??"Could not update recovery.");setConfirm(false);setReload(n=>n+1);setNotice(data.record.suppressed?"Recovery resumed.":"Recovery suppressed.");
   }catch(e){setError(e instanceof Error?e.message:"Could not update recovery.");}finally{setBusy(false);}}

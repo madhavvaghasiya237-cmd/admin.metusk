@@ -1,9 +1,15 @@
 import type { CommerceSnapshot } from "./commerce";
 import { isLicenseStore } from "./licenses.ts";
 import type { CustomerData } from "./customers";
+import { adminDemoMode } from "./admin-demo.ts";
+import { readDemoWorkspace } from "./workspace-demo.ts";
 
-export async function commerceRequest<T>(path:string,body?:unknown,method="POST"):Promise<T>{
-  const response=await fetch(path,{method:body===undefined?"GET":method,credentials:"same-origin",cache:"no-store",...(body===undefined?{}:{headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})});
+export async function commerceRequest<T>(path:string,body?:unknown,method="POST",signal?:AbortSignal):Promise<T>{
+  if (adminDemoMode && /^\/api\/admin\/(seller-finance|sellers|seller-kyc|unfinished-checkouts)(\/|\?|$)/.test(path)) {
+    if (body !== undefined) throw new Error("Changes to demo seller, KYC and checkout records are disabled.");
+    return readDemoWorkspace(path) as T;
+  }
+  const response=await fetch(path,{method:body===undefined?"GET":method,credentials:"same-origin",cache:"no-store",signal,...(body===undefined?{}:{headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})});
   const data:unknown=await response.json();if(!response.ok)throw new Error(data&&typeof data==="object"&&"error"in data?String(data.error):`Request failed (${response.status}).`);return data as T;
 }
 export function isLiveCustomerData(value:unknown):value is CustomerData{

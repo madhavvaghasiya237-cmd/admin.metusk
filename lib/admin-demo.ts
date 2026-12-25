@@ -1,6 +1,6 @@
 import { categories, initialProducts } from "./data.ts";
 import type { Product } from "./data.ts";
-import { catalogInput, catalogName, catalogSeo, assignCatalogSeo, restoreCategorySeo, catalogDetails, generatedProductSku, generatedDesignCodes } from "./catalog.ts";
+import { catalogInput, assignCatalogSeo, restoreCategorySeo, catalogDetails, generatedProductSku, generatedDesignCodes, changeCatalogCategory } from "./catalog.ts";
 import type { CatalogProduct, CategorySeo, CatalogSeller } from "./catalog.ts";
 import { createDemoCustomerData, isCreatedCustomer } from "./customers.ts";
 import { createDemoLicenseStore, ensureDemoOrderLicenses, isLicenseStore } from "./licenses.ts";
@@ -8,9 +8,13 @@ import type { LicenseStore } from "./licenses.ts";
 import { isPaymentEvents, restoreDemoPaymentEvents } from "./payments.ts";
 import type { PaymentEvent } from "./payments.ts";
 
-// Production screens use database records; old preview helpers remain only for legacy-data tests.
-export const adminDemoMode = false;
-export const adminPreviewKey = "metusk-admin-preview-v1";
+export const adminDemoMode = process.env.NODE_ENV === "development";
+export const adminPreviewKey = "metusk-admin-preview-v2";
+export const demoSellers = [
+  { id: "DEMO-SELLER-1", name: "Aarav Shah", storeName: "Aarav Design Studio" },
+  { id: "DEMO-SELLER-2", name: "Diya Patel", storeName: "Diya Creative House" },
+  { id: "DEMO-SELLER-3", name: "Rohan Mehta", storeName: "Rohan Pattern Works" },
+];
 
 export function demoCatalog(products: unknown = initialProducts, names: unknown = categories, now = new Date()) {
   if (!Array.isArray(names) || !names.length || names.some(name => typeof name !== "string" || !name.trim() || name.length > 80) || new Set(names.map(name => name.toLowerCase())).size !== names.length) throw new Error("Saved demo categories are invalid.");
@@ -35,18 +39,7 @@ export function demoCatalog(products: unknown = initialProducts, names: unknown 
 export function saveDemoCatalog(products: CatalogProduct[], categories: string[], path: string, body: unknown, now = new Date(), categorySeo: CategorySeo = restoreCategorySeo(undefined, categories), sellers: CatalogSeller[] = []) {
   const input = body as Record<string, unknown>;
   if (path === "/api/admin/categories") {
-    const name = catalogName(input.name, "category", 80);
-    if (input.version !== undefined) {
-      const current = Object.hasOwn(categorySeo, name) ? categorySeo[name] : undefined;
-      if (!current || current.version !== input.version) throw new Error("Reload this category before saving SEO changes.");
-      if (input.seo === undefined) throw new Error("Enter SEO details before saving.");
-      const seo = assignCatalogSeo(catalogSeo(input.seo, name), name, new Set(Object.entries(categorySeo).filter(([key]) => key !== name).map(([, value]) => value.slug)));
-      return { products, categories, categorySeo: { ...categorySeo, [name]: { ...seo, version: current.version + 1 } } };
-    }
-    if (name.toLowerCase() === "all") throw new Error("All is reserved for catalogue filters. Choose a different category name.");
-    if (categories.some(category => category.toLowerCase() === name.toLowerCase())) throw new Error("This category already exists.");
-    const seo = assignCatalogSeo(input.seo === undefined ? undefined : catalogSeo(input.seo, name), name, new Set(Object.values(categorySeo).map(value => value.slug)));
-    return { products, categories: [...categories, name], categorySeo: { ...categorySeo, [name]: { ...seo, version: 1 } } };
+    return changeCatalogCategory({ products, categories, categorySeo }, body, input?.action === "delete", now);
   }
   const importing = path.endsWith("/import"), editing = !importing && path.startsWith("/api/admin/products/");
   const current = editing ? products.find(product => product.id === decodeURIComponent(path.split("/").at(-1)!)) : undefined;
@@ -77,7 +70,7 @@ export function saveDemoCatalog(products: CatalogProduct[], categories: string[]
 export function restoreAdminDemo(saved: Record<string, unknown> = {}, now = new Date()) {
   if (!saved || typeof saved !== "object" || Array.isArray(saved)) throw new Error("Saved demo data is invalid.");
   const seededAt = typeof saved.demoAsOf === "string" && Number.isFinite(Date.parse(saved.demoAsOf)) ? saved.demoAsOf : now.toISOString();
-  const catalog = demoCatalog(saved.products ?? initialProducts, saved.categories ?? categories, new Date(seededAt));
+  const catalog = demoCatalog(saved.products ?? initialProducts.map((product, index) => ({ ...product, sellerId: demoSellers[index % demoSellers.length].id })), saved.categories ?? categories, new Date(seededAt));
   const categorySeo = restoreCategorySeo(saved.categorySeo, catalog.categories);
   let customers = createDemoCustomerData(new Date(seededAt));
   if (saved.createdCustomers !== undefined) {

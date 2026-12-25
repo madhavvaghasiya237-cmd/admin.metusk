@@ -6,6 +6,8 @@ import { ArrowUpRight, Building2, Check, ChevronLeft, ChevronRight, Clock3, File
 import Modal from "./modal";
 import { kycDocumentLabels, kycStatusLabels, kycStatuses } from "../lib/seller-kyc";
 import type { KycList, KycRecord, KycStatus } from "../lib/seller-kyc";
+import { adminDemoMode } from "../lib/admin-demo";
+import { commerceRequest } from "../lib/commerce-client";
 
 const date = (value: string) => new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
 const historyLabels: Record<string, string> = { submitted: "KYC submitted", resubmitted: "Updated KYC submitted", approve: "Admin approved", request_changes: "Changes requested", reject: "KYC rejected", document_accessed: "Proof downloaded" };
@@ -20,9 +22,8 @@ function Review({ id, onClose, onSaved }: { id: string; onClose: () => void; onS
   useEffect(() => {
     const controller = new AbortController();
     setRecord(null); setError(""); setNote("");
-    fetch(`/api/admin/seller-kyc/${id}`, { cache: "no-store", signal: controller.signal }).then(async (response) => {
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Could not load KYC details.");
+    commerceRequest<KycRecord>(`/api/admin/seller-kyc/${id}`, undefined, "GET", controller.signal).then(data => {
+      if (controller.signal.aborted) return;
       setRecord(data); setAction(data.status === "submitted" ? "approve" : data.status === "changes_requested" ? "reject" : "request_changes");
     }).catch((error: unknown) => { if (!controller.signal.aborted) setError(error instanceof Error ? error.message : "Could not load KYC details."); });
     return () => controller.abort();
@@ -31,6 +32,7 @@ function Review({ id, onClose, onSaved }: { id: string; onClose: () => void; onS
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!record || busy) return;
+    if (adminDemoMode) { setError("Demo KYC records are read-only."); return; }
     setBusy(true); setError("");
     try {
       const response = await fetch(`/api/admin/seller-kyc/${id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ version: record.version, action, note }) });
@@ -63,7 +65,7 @@ function Review({ id, onClose, onSaved }: { id: string; onClose: () => void; onS
             {record.status !== "changes_requested" && <option value="request_changes">Request changes</option>}{record.status !== "rejected" && <option value="reject">Reject submission</option>}
           </select></label>
           <label>{action === "approve" ? "Review note (optional)" : "Reason for the seller"}<textarea rows={3} value={note} onChange={(event) => setNote(event.target.value)} required={action !== "approve"} minLength={action === "approve" ? undefined : 10} maxLength={1000} disabled={busy} placeholder={action === "approve" ? "Add a review note…" : "Explain what the seller needs to correct…"} /></label>
-          <div className="kyc-form-actions"><button className="button" type="button" data-close-dialog disabled={busy}>Cancel</button><button className="button primary" disabled={busy} type="submit">{busy ? <RefreshCw size={16} className="payment-spin" /> : <Check size={16} />}{busy ? "Saving…" : "Save review"}</button></div>
+          <div className="kyc-form-actions"><button className="button" type="button" data-close-dialog disabled={busy}>Cancel</button><button className="button primary" disabled={busy || adminDemoMode} type="submit">{busy ? <RefreshCw size={16} className="payment-spin" /> : <Check size={16} />}{busy ? "Saving…" : "Save review"}</button></div>
         </form>
       </>}
     </div>
@@ -81,9 +83,8 @@ export default function SellerKycAdmin({ onToast, directory = false }: { onToast
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true); setError("");
-    fetch(`/api/admin/seller-kyc?status=${status}&page=${page}`, { cache: "no-store", signal: controller.signal }).then(async (response) => {
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Could not load seller submissions.");
+    commerceRequest<KycList>(`/api/admin/seller-kyc?status=${status}&page=${page}`, undefined, "GET", controller.signal).then(data => {
+      if (controller.signal.aborted) return;
       setList(data);
     }).catch((error: unknown) => { if (!controller.signal.aborted) setError(error instanceof Error ? error.message : "Could not load seller submissions."); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });

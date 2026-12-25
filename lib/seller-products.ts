@@ -1,8 +1,8 @@
 import type { CommerceFinance } from "./commerce-finance.ts";
 import { kycStatuses } from "./seller-kyc.ts";
 
-export type SellerProductsSnapshot = Awaited<ReturnType<CommerceFinance["products"]>>;
-export type SellerDetailsSnapshot = Awaited<ReturnType<CommerceFinance["detail"]>>;
+export type SellerProductsSnapshot = Omit<Awaited<ReturnType<CommerceFinance["products"]>>, "source"> & { source: "database" | "demo" };
+export type SellerDetailsSnapshot = Omit<Awaited<ReturnType<CommerceFinance["detail"]>>, "source"> & { source: "database" | "demo" };
 export const sellerTabs = ["overview", "products", "orders", "earnings", "payouts", "documents", "activity"] as const;
 export type SellerTab = typeof sellerTabs[number];
 
@@ -18,7 +18,7 @@ export function parseSellerDetailsLocation(hash: string): { id: string; tab: Sel
 export function isSellerDetailsSnapshot(value: unknown): value is SellerDetailsSnapshot {
   if (!value || typeof value !== "object") return false;
   const data = value as SellerDetailsSnapshot, seller = data.seller;
-  return data.source === "database" && !!seller && typeof seller.id === "string" && typeof seller.name === "string" && typeof seller.email === "string" &&
+  return ["database", "demo"].includes(data.source) && !!seller && typeof seller.id === "string" && typeof seller.name === "string" && typeof seller.email === "string" &&
     typeof seller.store_name === "string" && Array.isArray(seller.products) && Number.isSafeInteger(seller.grossPaise) && Number.isSafeInteger(seller.availablePaise) &&
     Array.isArray(data.orders) && data.orders.every(order => order && typeof order.id === "string" && typeof order.product === "string" && typeof order.customer === "string" && Number.isSafeInteger(order.amount_paise) && ["Paid", "Pending", "Refunded"].includes(order.status) && typeof order.created_at === "string" && Number.isFinite(Date.parse(order.created_at))) &&
     Array.isArray(data.activity) && data.activity.every(event => event && typeof event.id === "string" && typeof event.action === "string" && typeof event.detail === "string" && typeof event.actor === "string" && typeof event.created_at === "string" && Number.isFinite(Date.parse(event.created_at))) &&
@@ -29,7 +29,7 @@ export function isSellerDetailsSnapshot(value: unknown): value is SellerDetailsS
 export function isSellerProductsSnapshot(value: unknown): value is SellerProductsSnapshot {
   if (!value || typeof value !== "object") return false;
   const data = value as SellerProductsSnapshot, seller = data.seller;
-  return data.source === "database" && !!seller && typeof seller.id === "string" && /^[\w-]{1,100}$/.test(seller.id) &&
+  return ["database", "demo"].includes(data.source) && !!seller && typeof seller.id === "string" && /^[\w-]{1,100}$/.test(seller.id) &&
     typeof seller.name === "string" && typeof seller.storeName === "string" && typeof seller.email === "string" && typeof seller.demo === "boolean" &&
     (seller.kycStatus === null || kycStatuses.some(status => status === seller.kycStatus)) &&
     Array.isArray(data.products) && data.products.every(product => product && typeof product.id === "string" && /^[\w-]{1,100}$/.test(product.id) &&

@@ -8,6 +8,7 @@ import { spawnSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { betterAuth } from "better-auth";
 import { getMigrations } from "better-auth/db/migration";
+import { isAdminAccountList } from "../lib/admin-accounts.ts";
 
 const directory = mkdtempSync(join(tmpdir(), "metusk-auth-test-"));
 process.env.BETTER_AUTH_URL = "http://127.0.0.1:3000";
@@ -18,6 +19,7 @@ const { authOptions, authDatabase } = await import("../lib/auth-config.ts");
 const auth = betterAuth(authOptions);
 const email = "test-admin@example.com";
 const password = "test-only-correct-password-7824";
+let ownerCookie = "";
 
 function request(path: string, body?: unknown, cookie = "", ip = "192.0.2.1", origin = "http://127.0.0.1:3000", requestOrigin = "http://127.0.0.1:3000") {
   return auth.handler(new Request(`${requestOrigin}/api/auth${path}`, {
@@ -35,10 +37,15 @@ before(async () => {
   await (await getMigrations(authOptions)).runMigrations();
   const setupAuth = betterAuth({
     ...authOptions,
+    hooks: undefined,
     user: { ...authOptions.user, additionalFields: { role: { ...authOptions.user.additionalFields.role, defaultValue: "admin" } } },
     emailAndPassword: { ...authOptions.emailAndPassword, autoSignIn: false },
   });
   await setupAuth.api.signUpEmail({ body: { email, password, name: "Test Admin" } });
+  const pending = await setupAuth.api.signUpEmail({ body: { email: "pending@example.com", password, name: "Pending Member" } });
+  const { adapter } = await auth.$context;
+  await adapter.update({ model: "user", where: [{ field: "id", value: pending.user.id }], update: { role: "pending" } });
+  ownerCookie = cookies(await request("/sign-in/email", { email, password }, "", "192.0.2.99"));
 });
 
 after(async () => {
@@ -47,13 +54,57 @@ after(async () => {
   rmSync(directory, { recursive: true, force: true });
 });
 
-test("new accounts await approval and cannot promote themselves; owner approval updates an existing session", async () => {
+test("public signup rejects anonymous and forged admin registrations without creating users or sessions", async () => {
+  for (const [index, path] of ["/sign-up/email", "/sign-up/email/"].entries()) {
+    const email = `public-${index}@example.com`;
+    const response = await request(path, { email, password, name: "Public Member", role: "admin" }, "", `192.0.2.${40 + index}`);
+    assert.ok([403, 404].includes(response.status), `${path}: ${response.status}`);
+    assert.equal(response.headers.get("set-cookie"), null);
+    const { adapter } = await auth.$context;
+    assert.equal(await adapter.findOne({ model: "user", where: [{ field: "email", value: email }] }), null);
+  }
+});
+
+test("workspace account details require an active admin and expose only names, emails, roles and creation dates", async () => {
+  assert.equal((await request("/admin/accounts")).status, 401);
+  assert.equal((await request("/admin/accounts", undefined, `${ownerCookie}forged`)).status, 401);
+  const pending = await request("/sign-in/email", { email: "pending@example.com", password }, "", "192.0.2.62");
+  assert.equal((await request("/admin/accounts", undefined, cookies(pending))).status, 403);
+  const response = await request("/admin/accounts", undefined, ownerCookie);
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("cache-control")!, /private.*no-store/);
+  assert.equal(response.headers.get("x-content-type-options"), "nosniff");
+  const data = await response.json();
+  assert.ok(isAdminAccountList(data));
+  assert.equal(data.accounts.find(account => account.email === email)?.role, "admin");
+  assert.equal(data.accounts.find(account => account.email === "pending@example.com")?.role, "pending");
+  for (const account of data.accounts) {
+    assert.deepEqual(Object.keys(account).sort(), ["createdAt", "email", "id", "name", "role"]);
+    assert.equal(new Date(account.createdAt).toISOString(), account.createdAt);
+  }
+  assert.equal(isAdminAccountList({ ...data, accounts: [{ ...data.accounts[0], createdAt: "invalid-date" }] }), false);
+  assert.equal(isAdminAccountList({ ...data, accounts: [{ ...data.accounts[0], role: undefined }] }), false);
+  assert.equal(isAdminAccountList({ ...data, accounts: [data.accounts[0], data.accounts[0]] }), false);
+  const internalList = await auth.api.listAdminAccounts({ headers: new Headers({ Cookie: ownerCookie }) });
+  assert.ok(isAdminAccountList(internalList));
+  const owner = data.accounts.find(account => account.email === email)!;
+  const { adapter } = await auth.$context;
+  try {
+    await adapter.update({ model: "user", where: [{ field: "id", value: owner.id }], update: { role: "pending" } });
+    assert.equal((await request("/admin/accounts", undefined, ownerCookie)).status, 403);
+  } finally {
+    await adapter.update({ model: "user", where: [{ field: "id", value: owner.id }], update: { role: "admin" } });
+  }
+});
+
+test("pending accounts cannot create accounts or promote themselves; owner approval updates an existing session", async () => {
   const anonymous = await request("/get-session");
   assert.equal(await anonymous.json(), null);
-  const signUp = await request("/sign-up/email", { email: "pending@example.com", password, name: "Pending Member" });
-  assert.equal(signUp.status, 200);
-  assert.equal((await signUp.json()).user.role, "pending");
-  const cookie = cookies(signUp);
+  const signIn = await request("/sign-in/email", { email: "pending@example.com", password }, "", "192.0.2.31");
+  assert.equal(signIn.status, 200);
+  const cookie = cookies(signIn);
+  const create = await request("/sign-up/email", { email: "forged-admin@example.com", password, name: "Forged Admin", role: "admin" }, cookie, "192.0.2.31");
+  assert.equal(create.status, 403);
   const promote = await request("/update-user", { role: "admin" }, cookie);
   assert.equal(promote.status, 400);
   const session = await (await request("/get-session", undefined, cookie)).json();
@@ -63,13 +114,47 @@ test("new accounts await approval and cannot promote themselves; owner approval 
   assert.equal((await (await request("/get-session", undefined, cookie)).json()).user.role, "admin");
 });
 
-test("client-supplied admin roles on registration cannot grant admin access", async () => {
-  const response = await request("/sign-up/email", { email: "forged-admin@example.com", password, name: "Forged Admin", role: "admin" }, "", "192.0.2.10");
+test("administrators create working admin logins without changing their session, accepting roles or overwriting duplicate accounts", async () => {
+  const email = "new-admin@example.com";
+  const response = await request("/sign-up/email", { email, password, name: "New Admin", role: "pending" }, ownerCookie, "192.0.2.10");
   assert.equal(response.status, 200);
-  assert.equal((await response.json()).user.role, "pending");
+  const created = await response.json();
+  assert.equal(created.user.role, "admin");
+  assert.equal(created.token, null);
+  assert.equal(response.headers.get("set-cookie"), null);
+  const accountList = await (await request("/admin/accounts", undefined, ownerCookie)).json();
+  assert.ok(isAdminAccountList(accountList));
+  assert.deepEqual(accountList.accounts[0], { id: created.user.id, name: "New Admin", email, role: "admin", createdAt: created.user.createdAt });
+  assert.equal((await (await request("/get-session", undefined, ownerCookie)).json()).user.email, "test-admin@example.com");
+  const login = await request("/sign-in/email", { email, password }, "", "192.0.2.32");
+  assert.equal(login.status, 200);
+  assert.equal((await login.json()).user.role, "admin");
+  const duplicate = await request("/sign-up/email", { email: email.toUpperCase(), password: "different-password-12345", name: "Replacement" }, ownerCookie, "192.0.2.10");
+  assert.equal(duplicate.status, 409);
   const { adapter } = await auth.$context;
-  const user = await adapter.findOne<{ role: string }>({ model: "user", where: [{ field: "email", value: "forged-admin@example.com" }] });
-  assert.equal(user?.role, "pending");
+  const user = await adapter.findOne<{ id: string; name: string }>({ model: "user", where: [{ field: "email", value: email }] });
+  assert.equal(user?.id, created.user.id);
+  assert.equal(user?.name, "New Admin");
+  assert.equal((await request("/sign-in/email", { email, password }, "", "192.0.2.32")).status, 200);
+});
+
+test("workspace account pagination is bounded, newest first, and rejects invalid pages", async () => {
+  const { adapter } = await auth.$context;
+  const initialTotal = await adapter.count({ model: "user" });
+  for (let index = 0; index < 22; index++) {
+    const at = new Date(Date.UTC(2020, 0, 1, 0, 0, index));
+    await adapter.create({ model: "user", data: { id: `account-list-${index}`, name: `List Member ${index}`, email: `list-${index}@example.test`, role: "pending", emailVerified: false, createdAt: at, updatedAt: at } });
+  }
+  const first = await (await request("/admin/accounts?page=1", undefined, ownerCookie)).json();
+  const second = await (await request("/admin/accounts?page=2", undefined, ownerCookie)).json();
+  assert.ok(isAdminAccountList(first)); assert.ok(isAdminAccountList(second));
+  assert.equal(first.total, initialTotal + 22);
+  assert.equal(first.accounts.length, 20);
+  assert.equal(second.accounts.length, first.total - 20);
+  const accounts = [...first.accounts, ...second.accounts];
+  assert.equal(new Set(accounts.map(account => account.id)).size, first.total);
+  assert.ok(accounts.every((account, index) => index === 0 || accounts[index - 1].createdAt >= account.createdAt));
+  for (const page of ["0", "-1", "1.5", "abc", "1000000", "3"]) assert.equal((await request(`/admin/accounts?page=${page}`, undefined, ownerCookie)).status, 400);
 });
 
 test("bad credentials return a generic error without disclosing whether an admin exists", async () => {
@@ -83,11 +168,31 @@ test("bad credentials return a generic error without disclosing whether an admin
 
 test("registration enforces name limits on the server even when browser validation is bypassed", async () => {
   for (const name of [" ", "a", "a".repeat(101)]) {
-    const response = await request("/sign-up/email", { email: "invalid-name@example.com", password, name }, "", "192.0.2.11");
+    const response = await request("/sign-up/email", { email: "invalid-name@example.com", password, name }, ownerCookie, "192.0.2.11");
     assert.equal(response.status, 400);
   }
   const { adapter } = await auth.$context;
   assert.equal(await adapter.findOne({ model: "user", where: [{ field: "email", value: "invalid-name@example.com" }] }), null);
+});
+
+test("account creation validates credentials and rejects cross-origin, expired and revoked administrator sessions", async () => {
+  const body = { email: "invalid-account@example.com", password, name: "New Admin" };
+  for (const [index, override] of [{ password: "short" }, { password: "a".repeat(129) }, { email: "invalid-email" }, { email: `${"a".repeat(243)}@example.com` }].entries()) {
+    const response = await request("/sign-up/email", { ...body, ...override }, ownerCookie, `192.0.2.${50 + index}`);
+    assert.equal(response.status, 400);
+  }
+  assert.equal((await request("/sign-up/email", body, ownerCookie, "192.0.2.54", "https://attacker.example")).status, 403);
+  const login = await request("/sign-in/email", { email, password }, "", "192.0.2.55");
+  const expiredCookie = cookies(login);
+  const { token } = await login.json();
+  assert.ok(authDatabase instanceof DatabaseSync);
+  authDatabase.prepare('UPDATE "metusk_admin_session" SET "expiresAt" = ? WHERE token = ?').run(Date.now() - 1000, token);
+  assert.equal((await request("/sign-up/email", body, expiredCookie, "192.0.2.55")).status, 403);
+  const revokedCookie = cookies(await request("/sign-in/email", { email, password }, "", "192.0.2.56"));
+  assert.equal((await request("/sign-out", {}, revokedCookie, "192.0.2.56")).status, 200);
+  assert.equal((await request("/sign-up/email", body, revokedCookie, "192.0.2.56")).status, 403);
+  const { adapter } = await auth.$context;
+  assert.equal(await adapter.findOne({ model: "user", where: [{ field: "email", value: body.email }] }), null);
 });
 
 test("valid login uses a hashed password and HttpOnly session, survives a new auth instance, and logout revokes it", async () => {
@@ -113,6 +218,7 @@ test("valid login uses a hashed password and HttpOnly session, survives a new au
   const logout = await request("/sign-out", {}, cookie);
   assert.equal(logout.status, 200);
   assert.equal(await (await request("/get-session", undefined, cookie)).json(), null);
+  assert.equal((await request("/admin/accounts", undefined, cookie)).status, 401);
 });
 
 test("Remember me creates a seven-day persistent session and a later unchecked login uses a browser-session cookie", async () => {
@@ -167,6 +273,7 @@ test("forged and expired sessions never authorize access", async () => {
   assert.ok(authDatabase instanceof DatabaseSync);
   authDatabase.prepare('UPDATE "metusk_admin_session" SET "expiresAt" = ? WHERE token = ?').run(Date.now() - 1000, token);
   assert.equal(await (await request("/get-session", undefined, cookie)).json(), null);
+  assert.equal((await request("/admin/accounts", undefined, cookie)).status, 401);
 });
 
 test("cross-origin login and logout are blocked", async () => {

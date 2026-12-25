@@ -3,7 +3,8 @@ import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Pool } from "pg";
 import type { BetterAuthOptions } from "better-auth";
-import { APIError } from "better-auth/api";
+import { APIError, createAuthEndpoint, createAuthMiddleware, getSessionFromCtx } from "better-auth/api";
+import type { AdminAccount, AdminAccountList } from "./admin-accounts.ts";
 
 const secret = process.env.BETTER_AUTH_SECRET;
 if (!secret || secret.length < 32) throw new Error("Set BETTER_AUTH_SECRET to a random secret of at least 32 characters. See .env.example.");
@@ -31,16 +32,50 @@ export const authOptions = {
   trustedOrigins: origin.protocol === "http:" && process.env.NODE_ENV !== "production"
     ? ["localhost", "127.0.0.1", "[::1]"].map((host) => `http://${host}${origin.port ? `:${origin.port}` : ""}`)
     : [origin.origin],
-  emailAndPassword: { enabled: true, minPasswordLength: 12, maxPasswordLength: 128 },
+  emailAndPassword: { enabled: true, autoSignIn: false, minPasswordLength: 12, maxPasswordLength: 128 },
+  plugins: [{
+    id: "admin-accounts",
+    endpoints: {
+      listAdminAccounts: createAuthEndpoint("/admin/accounts", { method: "GET" }, async context => {
+        context.setHeader("Cache-Control", "private, no-store");
+        context.setHeader("X-Content-Type-Options", "nosniff");
+        const session = await getSessionFromCtx<{ role: string }>(context, { disableCookieCache: true });
+        if (!session) throw new APIError("UNAUTHORIZED", { message: "Sign in to view workspace accounts." });
+        if (session.user.role !== "admin") throw new APIError("FORBIDDEN", { message: "Administrator access is required." });
+        const pageText = new URL(context.request?.url ?? context.context.baseURL).searchParams.get("page") ?? "1";
+        if (!/^[1-9]\d{0,5}$/.test(pageText)) throw new APIError("BAD_REQUEST", { message: "Choose a valid account page." });
+        const page = Number(pageText), limit = 20;
+        const total = await context.context.adapter.count({ model: "user" }), pages = Math.max(1, Math.ceil(total / limit));
+        if (page > pages) throw new APIError("BAD_REQUEST", { message: "Choose a valid account page." });
+        const users = await context.context.adapter.findMany<Omit<AdminAccount, "createdAt"> & { createdAt: Date }>({
+          model: "user", select: ["id", "name", "email", "role", "createdAt"], limit, offset: (page - 1) * limit, sortBy: { field: "createdAt", direction: "desc" },
+        });
+        return context.json({ accounts: users.map(user => ({ id: user.id, name: user.name, email: user.email, role: user.role, createdAt: user.createdAt.toISOString() })), total, page, pages } satisfies AdminAccountList);
+      }),
+    },
+  }],
+  hooks: {
+    before: createAuthMiddleware(async (context) => {
+      if (context.path !== "/sign-up/email") return;
+      const session = await getSessionFromCtx<{ role: string }>(context, { disableCookieCache: true });
+      if (!session || session.user.role !== "admin") {
+        throw new APIError("FORBIDDEN", { message: "Only administrators can create accounts from Settings." });
+      }
+      if (typeof context.body?.email === "string" && await context.context.internalAdapter.findUserByEmail(context.body.email.toLowerCase())) {
+        throw new APIError("CONFLICT", { message: "An account with this email already exists." });
+      }
+    }),
+  },
   user: {
     modelName: "metusk_admin_user",
     additionalFields: { role: { type: "string", defaultValue: "pending", input: false } },
   },
   databaseHooks: {
-    user: { create: { before: async (user) => {
+    user: { create: { before: async (user, context) => {
       if (user.name.trim().length < 2 || user.name.length > 100 || user.email.length > 254) {
         throw new APIError("BAD_REQUEST", { message: "Use a user name of 2–100 characters and a valid email address." });
       }
+      if (context?.path === "/sign-up/email") return { data: { ...user, role: "admin" } };
     } } },
     session: { create: { before: async (session, context) => {
       if (context?.body?.rememberMe === false) {

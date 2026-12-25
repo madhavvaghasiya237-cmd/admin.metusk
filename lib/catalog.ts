@@ -1,10 +1,13 @@
 import type { Product } from "./data.ts";
+import { productImageType } from "./product-image-format.ts";
+import { categoryDescription, categoryLink } from "./category-description.ts";
 
 export type CatalogSeo = { title: string; description: string; slug: string; imageAlt: string };
 export type CatalogDetails = { description: string; sku: string; fileFormats: string; software: string; dimensions: string; designNumber?: string; shortDescription?: string; keywords?: string; styleCode?: string; leadTime?: string; parentSku?: string; marginPrice?: string };
 export type CatalogSeller = { id: string; name: string; storeName: string };
 export const productCommissionPercent = 20;
-export type CategorySeo = Record<string, CatalogSeo & { version: number }>;
+export type CategoryDetails = { active: boolean; featured: boolean; megaMenu: boolean; parent: string; rank: number; link: string; image: string; description: string; keywords: string };
+export type CategorySeo = Record<string, CatalogSeo & { version: number; details?: CategoryDetails }>;
 export type CatalogProduct = Product & { version: number; createdAt: string; updatedAt: string; seo?: CatalogSeo; details?: CatalogDetails; sellerId?: string };
 export type CatalogSnapshot = { source: "database"; products: CatalogProduct[]; categories: string[]; categorySeo: CategorySeo };
 
@@ -109,11 +112,97 @@ export function restoreCategorySeo(value: unknown, names: string[]): CategorySeo
   if (value !== undefined && (!value || typeof value !== "object" || Array.isArray(value))) throw new CatalogError("Saved category SEO is invalid.");
   const saved = (value ?? {}) as CategorySeo, used = new Set<string>();
   for (const name of Object.keys(saved)) if (!names.includes(name)) throw new CatalogError("Saved category SEO is invalid.");
-  return Object.fromEntries(names.map(name => {
+  const restored = Object.fromEntries(names.map(name => {
     const entry = Object.hasOwn(saved, name) ? saved[name] : undefined;
     if (entry !== undefined && (!isCatalogSeo(entry) || !Number.isSafeInteger(entry.version) || entry.version < 1)) throw new CatalogError("Saved category SEO is invalid.");
-    return [name, { ...assignCatalogSeo(entry, name, used), version: entry?.version ?? 1 }];
+    return [name, { ...assignCatalogSeo(entry, name, used), version: entry?.version ?? 1, ...(entry?.details === undefined ? {} : { details: categoryDetails(entry.details) }) }];
   }));
+  categoryTree(names, restored);
+  return restored;
+}
+
+// shortcut: inline thumbnails share the existing JSON/browser storage; move to asset storage before adding many category images.
+export const categoryImageDataLimit = 524288;
+
+export function categoryDetails(value: unknown = {}): CategoryDetails {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new CatalogError("Enter valid category details.");
+  const input = value as Record<string, unknown>;
+  function text(key: string, maximum: number) {
+    const text = input[key] ?? "";
+    if (typeof text !== "string" || text.length > maximum || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(text)) throw new CatalogError(`Category ${key} must be text of up to ${maximum} characters.`);
+    return text.trim();
+  }
+  function flag(key: string, fallback: boolean) {
+    if (input[key] !== undefined && typeof input[key] !== "boolean") throw new CatalogError(`Choose a valid ${key} setting.`);
+    return input[key] === undefined ? fallback : input[key] as boolean;
+  }
+  const rank = input.rank ?? 0;
+  if (!Number.isSafeInteger(rank) || Number(rank) < 0 || Number(rank) > 999999) throw new CatalogError("Rank must be a whole number between 0 and 999999.");
+  const link = text("link", 2000);
+  if (link) {
+    try { categoryLink(link); } catch { throw new CatalogError("Use an http(s) URL or a path starting with / for the category link."); }
+  }
+  const image = text("image", categoryImageDataLimit);
+  if (image) {
+    const match = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})$/.exec(image);
+    try {
+      if (!match || match[2].length % 4 !== 0) throw new Error();
+      const bytes = Uint8Array.from(atob(match[2]), character => character.charCodeAt(0));
+      if (productImageType(bytes, `category.${match[1]}`, `image/${match[1]}`) !== `image/${match[1]}`) throw new Error();
+    } catch { throw new CatalogError("Choose a valid PNG, JPG or WebP category image under 384 KB."); }
+  }
+  let description: string;
+  try { description = categoryDescription(text("description", 10000)); } catch (error) { throw new CatalogError(error instanceof Error ? error.message : "Enter a valid description."); }
+  return { active: flag("active", true), featured: flag("featured", false), megaMenu: flag("megaMenu", false), parent: text("parent", 80), rank: Number(rank), link, image, description, keywords: text("keywords", 1000) };
+}
+
+export function categoryTree(names: string[], seo: CategorySeo) {
+  const children = new Map<string, string[]>();
+  for (const name of names) {
+    const seen = new Set([name]);
+    let parent = seo[name]?.details?.parent ?? "";
+    while (parent) {
+      if (!names.includes(parent)) throw new CatalogError("Choose an existing parent category.");
+      if (seen.has(parent)) throw new CatalogError("A category cannot be its own parent or a child of its descendants.");
+      seen.add(parent); parent = seo[parent]?.details?.parent ?? "";
+    }
+    const key = seo[name]?.details?.parent ?? "";
+    children.set(key, [...(children.get(key) ?? []), name]);
+  }
+  for (const list of children.values()) list.sort((a, b) => (seo[a]?.details?.rank ?? 0) - (seo[b]?.details?.rank ?? 0) || a.localeCompare(b));
+  const stack = [...(children.get("") ?? [])].reverse().map(name => ({ name, depth: 0 })), rows: { name: string; depth: number }[] = [];
+  while (stack.length) {
+    const row = stack.pop()!; rows.push(row);
+    stack.push(...[...(children.get(row.name) ?? [])].reverse().map(name => ({ name, depth: row.depth + 1 })));
+  }
+  return rows;
+}
+
+export function changeCatalogCategory(current: Pick<CatalogSnapshot, "products" | "categories" | "categorySeo">, value: unknown, deleting = false, now = new Date()) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new CatalogError("Enter valid category details.");
+  const input = value as Record<string, unknown>, name = catalogName(input.name, "category name", 80);
+  const editing = input.version !== undefined || deleting;
+  const previousName = editing ? catalogName(input.previousName ?? name, "category name", 80) : name;
+  const existing = Object.hasOwn(current.categorySeo, previousName) ? current.categorySeo[previousName] : undefined;
+  if (editing && (!existing || !Number.isSafeInteger(input.version) || existing.version !== input.version)) throw new CatalogError("Reload this category before saving changes.", 409);
+  const categorySeo = Object.fromEntries(Object.entries(current.categorySeo).filter(([key]) => !editing || key !== previousName));
+  if (deleting) {
+    if (current.products.some(product => product.category === previousName)) throw new CatalogError("Move this category's products before deleting it.", 409);
+    if (Object.values(categorySeo).some(entry => entry.details?.parent === previousName)) throw new CatalogError("Move this category's subcategories before deleting it.", 409);
+    if (current.categories.length <= 1) throw new CatalogError("Keep at least one category in your catalogue.", 409);
+    return { products: current.products, categories: current.categories.filter(category => category !== previousName), categorySeo };
+  }
+  if (name.toLowerCase() === "all") throw new CatalogError("All is reserved for catalogue filters. Choose a different category name.");
+  if (current.categories.some(category => category !== (editing ? previousName : null) && category.toLowerCase() === name.toLowerCase())) throw new CatalogError("This category already exists.", 409);
+  if (editing && input.seo === undefined) throw new CatalogError("Enter SEO details before saving.");
+  const seo = assignCatalogSeo(input.seo === undefined ? undefined : catalogSeo(input.seo, name), name, new Set(Object.values(categorySeo).map(entry => entry.slug)));
+  const details = input.details === undefined ? existing?.details : categoryDetails(input.details);
+  categorySeo[name] = { ...seo, version: editing ? existing!.version + 1 : 1, ...(details === undefined ? {} : { details }) };
+  const renamed = editing && previousName !== name;
+  if (renamed) for (const [key, entry] of Object.entries(categorySeo)) if (entry.details?.parent === previousName) categorySeo[key] = { ...entry, details: { ...entry.details, parent: name }, version: entry.version + 1 };
+  const categories = editing ? current.categories.map(category => category === previousName ? name : category) : [...current.categories, name];
+  categoryTree(categories, categorySeo);
+  return { categories, categorySeo, products: renamed ? current.products.map(product => product.category === previousName ? { ...product, category: name, version: product.version + 1, updatedAt: now.toISOString() } : product) : current.products };
 }
 
 export function catalogInput(value: unknown, categories: string[]) {
@@ -141,6 +230,7 @@ function isCatalogDetails(value: unknown) {
 export function isCatalogSnapshot(value: unknown): value is CatalogSnapshot {
   if (!value || typeof value !== "object") return false;
   const snapshot = value as CatalogSnapshot;
+  try { restoreCategorySeo(snapshot.categorySeo, snapshot.categories); } catch { return false; }
   return snapshot.source === "database" && Array.isArray(snapshot.categories) && snapshot.categories.length > 0 &&
     snapshot.categories.every((name) => typeof name === "string" && name.trim().length > 0 && name.length <= 80) &&
     new Set(snapshot.categories.map((name) => name.toLowerCase())).size === snapshot.categories.length &&

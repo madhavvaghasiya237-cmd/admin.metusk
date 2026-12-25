@@ -9,6 +9,7 @@ import type { CustomerData } from "../lib/customers.ts";
 import type { AnalyticsSnapshot } from "../lib/commerce-analytics.ts";
 import { getRangedDemoAnalytics, resolveDashboardRange } from "../lib/dashboard-range.ts";
 import { formatINR } from "../lib/format-inr.ts";
+import { categoryDetails, restoreCategorySeo } from "../lib/catalog.ts";
 import { createDemoCustomerData, getCustomerRows } from "../lib/customers.ts";
 
 const now="2026-11-30T12:00:00.000Z";
@@ -56,6 +57,28 @@ function componentModule(path:string):Record<string,unknown>{
   new Function("require","module","exports",code)(localRequire,module,module.exports);return module.exports;
 }
 const React=require("react") as typeof import("react"),{renderToStaticMarkup}=require("react-dom/server") as typeof import("react-dom/server");
+
+test("login has no public registration and settings expose the administrator account form",()=>{
+  const login=componentModule(resolve("app/auth/auth-form.tsx")).default;
+  const loginHtml=renderToStaticMarkup(React.createElement(login as import("react").ComponentType));
+  assert.ok(loginHtml.includes("Sign In"));
+  assert.ok(!/Create account|Sign Up|sign-up-simple/.test(loginHtml));
+  const settings=componentModule(resolve("app/account-settings.tsx")).default;
+  const html=renderToStaticMarkup(React.createElement(settings as import("react").ComponentType<{onBack:()=>void}>,{onBack:()=>{}}));
+  for(const label of["Account details","Login details","Account access","Create account","Full name","Email address","Password","Confirm password","full administrator access","Cancel","Workspace accounts","Created on (IST)","Role","Refresh accounts"])assert.ok(html.includes(label),label);
+  assert.ok(html.includes('class="product-form product-editor-form"'));assert.ok(html.includes('class="product-form-main"'));assert.ok(html.includes('class="product-form-side"'));
+  assert.ok(html.includes('form="account-settings-form"'));assert.equal((html.match(/class="form-columns"/g)??[]).length,2);
+  assert.match(html,/minlength="12"/i);assert.match(html,/maxlength="128"/i);
+});
+
+test("workspace account rows show stored roles, emails and India creation times",()=>{
+  const {AccountTable}=componentModule(resolve("app/account-settings.tsx"));
+  const accounts=[{id:"account-one",name:"Owner <Team>",email:"owner@example.test",role:"admin",createdAt:"2026-12-25T05:30:00.000Z"},{id:"account-two",name:"New member",email:"member@example.test",role:"pending",createdAt:"2026-12-24T04:00:00.000Z"}];
+  const html=renderToStaticMarkup(React.createElement(AccountTable as import("react").ComponentType<{accounts:typeof accounts}>,{accounts}));
+  for(const label of["Owner &lt;Team&gt;","owner@example.test","member@example.test","Administrator","Pending access","25 Dec 2026","11:00 am"])assert.ok(html.includes(label),label);
+  assert.ok(html.includes('dateTime="2026-12-25T05:30:00.000Z"')||html.includes('datetime="2026-12-25T05:30:00.000Z"'));
+  assert.ok(!html.includes("<Team>"));
+});
 
 test("sales dashboard markup retains all original widgets, grid classes and controls",()=>{
   const {SalesDashboardContent}=componentModule(resolve("app/live-analytics.tsx"));
@@ -145,7 +168,7 @@ test("header language selector keeps only English after Hindi and Gujarati are r
 test("admin shell keeps its navigation and original sales dashboard instead of a payment-card replacement",()=>{
   const component=componentModule(resolve("app/admin-workspace.tsx")).default;
   const html=renderToStaticMarkup(React.createElement(component as import("react").ComponentType<Record<string,unknown>>,{user:{name:"Owner",email:"owner@example.test"}}));
-  for(const link of["#categories","#products","#orders","#customers","#customer-dashboard","#seller-kyc","#all-sellers","#licenses","#payment-transactions","#analytics","#settings"])assert.ok(html.includes(`href="${link}"`),link);
+  for(const link of["#categories","#products","#orders","#customers","#customer-dashboard","#seller-kyc","#all-sellers","#licenses","#payment-transactions","#analytics","#settings","#settings/create-account"])assert.ok(html.includes(`href="${link}"`),link);
   assert.ok(html.indexOf('href="#categories"')<html.indexOf('href="#products"'));
   for(const label of["Hey, Owner","Revenue &amp; Orders","Top Selling Categories","Average Order Value","Customer Segmentation","Traffic Analysis","Top Performing Campaigns"])assert.ok(html.includes(label),label);
   assert.ok(html.includes("Seller Settings"));assert.ok(!html.includes("Edit Order"));assert.ok(!html.includes("New Order"));assert.ok(html.includes('aria-label="Language"'));assert.ok(!html.includes("flag-stripes"));assert.ok(!html.includes("NaN"));
@@ -160,17 +183,36 @@ test("bulk products downloads CSV with product fields, automatic codes and ZIP i
   assert.ok(html.includes("only one" ) || html.includes("one image filename"));
 });
 
-test("All Categories counts saved designs by status and includes empty categories with useful actions",()=>{
+test("category workspace keeps product counts and exposes the tree, settings and editor actions",()=>{
   const component=componentModule(resolve("app/categories.tsx")).default;
   const products=[{id:"one",name:"One",category:"Hotfix",status:"Published"},{id:"two",name:"Two",category:"Hotfix",status:"Draft"},{id:"three",name:"Three",category:"Beads",status:"Draft"}];
-  const props={categories:["Hotfix","Beads","Embroidery"],products,seo:{},saving:false,onAdd:()=>{},onSeo:()=>{},onProducts:()=>{}};
+  const seo=restoreCategorySeo(undefined,["Hotfix","Beads","Embroidery"]);
+  seo.Hotfix.details=categoryDetails({featured:true,description:"<h2>Design details</h2>",keywords:"floral"});
+  seo.Beads.details=categoryDetails({parent:"Hotfix"});seo.Embroidery.details=categoryDetails({rank:10});
+  const props={categories:["Hotfix","Beads","Embroidery"],products,seo,saving:false,onAdd:()=>{},onCancel:()=>{},onSave:async()=>{},onDelete:async()=>{},onRefresh:()=>{},onProducts:()=>{}};
   const html=renderToStaticMarkup(React.createElement(component as import("react").ComponentType<typeof props>,props));
   assert.ok(html.includes("All Categories"));assert.ok(html.includes('aria-label="Search categories"'));assert.ok(html.includes("Add category"));
-  const rows=html.split("<tbody>")[1].split("</tbody>")[0].match(/<tr>[\s\S]*?<\/tr>/g)!;
-  assert.equal(rows.length,3);
-  assert.match(rows.find(row=>row.includes(">Hotfix</button>"))!,/>2<\/td><td>1<\/td><td>1<\/td>/);
-  assert.match(rows.find(row=>row.includes(">Embroidery</button>"))!,/>0<\/td><td>0<\/td><td>0<\/td>/);
-  assert.ok(html.includes('aria-label="View products in Hotfix"'));assert.ok(html.includes('aria-label="Edit SEO for Hotfix"'));
+  assert.equal((html.match(/class="category-tree-item /g)??[]).length,3);
+  assert.ok(html.includes("2 products"));assert.ok(html.includes("0 products"));assert.ok(html.includes("Level 2"));
+  for(const text of["Category tree","Visibility","Active","Featured","Megamenu","Parent category","Rank","Category image","Meta keywords","URL slug","Save changes","View products","Delete category","Description formatting","Insert table","HTML"])assert.ok(html.includes(text),text);
+  assert.equal((html.match(/role="switch"/g)??[]).length,3);
+  assert.ok(html.includes('name="parent"'));assert.ok(html.includes('name="rank"'));assert.ok(html.includes('name="description"'));
+  const parents=html.match(/<select name="parent"[\s\S]*?<\/select>/)?.[0]??"";
+  assert.ok(!parents.includes('value="Hotfix"'));assert.ok(!parents.includes('value="Beads"'));
+  assert.ok(html.includes("Move this category&#x27;s products"));
+});
+
+test("Add category opens a focused page with the reference fields and Save/Cancel controls",()=>{
+  const component=componentModule(resolve("app/categories.tsx")).default;
+  const props={creating:true,categories:["Hotfix"],products:[],seo:restoreCategorySeo(undefined,["Hotfix"]),saving:false,onAdd:()=>{},onCancel:()=>{},onSave:async()=>{},onDelete:async()=>{},onRefresh:()=>{},onProducts:()=>{}};
+  const render=(saving:boolean)=>renderToStaticMarkup(React.createElement(component as import("react").ComponentType<typeof props>,{...props,saving}));
+  const html=render(false);
+  for(const text of["Add category","Category name","Category image","Slug","Link","Rank","Cancel","Save category"])assert.ok(html.includes(text),text);
+  for(const field of["categoryName","seoSlug","link","rank"])assert.ok(html.includes(`name="${field}"`),field);
+  assert.ok(html.includes('aria-label="Choose category image"'));
+  assert.ok(!html.includes("Category tree"));assert.ok(!html.includes("Visibility"));assert.ok(!html.includes("Meta keywords"));
+  const formId=html.match(/<form id="([^"]+)"/)?.[1];assert.ok(formId);assert.ok(html.includes(`type="submit" form="${formId}"`));
+  const busy=render(true);assert.ok(busy.includes('aria-busy="true"'));assert.ok(busy.includes("Saving…"));
 });
 
 test("seller product pages show previews, current prices and sales without a dialog",()=>{

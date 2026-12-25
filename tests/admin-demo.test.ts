@@ -7,12 +7,30 @@ import { applyDemoPaymentEvent } from "../lib/payments.ts";
 import type { PaymentEvent } from "../lib/payments.ts";
 import { ensureDemoOrderLicenses, getLicenseStatus } from "../lib/licenses.ts";
 import { getDemoAnalytics } from "../lib/demo-analytics.ts";
+import { categoryDetails } from "../lib/catalog.ts";
 
 const now = new Date("2026-11-30T12:00:00Z");
 
+test("category editor settings survive preview reloads, renames and deletes without changing fixtures", () => {
+  const original = restoreAdminDemo({}, now);
+  const details = categoryDetails({ featured: true, megaMenu: true, rank: 10, link: "/designs", keywords: "floral", description: "<h2>Designs</h2>" });
+  const save = (data: typeof original | ReturnType<typeof saveDemoCatalog>, body: unknown) => saveDemoCatalog(data.products, data.categories, "/api/admin/categories", body, now, data.categorySeo);
+  const created = save(original, { name: "New parent", details });
+  const child = save(created, { name: "New child", details: { parent: "New parent" } });
+  const renamed = save(child, { previousName: "New parent", name: "New name", seo: child.categorySeo["New parent"], details, version: 1 });
+  const restored = restoreAdminDemo(JSON.parse(JSON.stringify(renamed)), now);
+  assert.deepEqual(restored.categorySeo["New name"].details, details);
+  assert.equal(restored.categorySeo["New child"].details?.parent, "New name");
+  assert.throws(() => save(restored, { name: "New name", version: 2, action: "delete" }), /subcategories/);
+  const deleted = save(restored, { name: "New child", version: 2, action: "delete" });
+  assert.equal(restoreAdminDemo(JSON.parse(JSON.stringify(deleted)), now).categories.includes("New child"), false);
+  assert.equal(original.categories.includes("New parent"), false);
+  assert.throws(() => restoreAdminDemo({ ...restored, categorySeo: { ...restored.categorySeo, "New name": { ...restored.categorySeo["New name"], details: { ...details, parent: "New child" } } } }, now), /descendants/);
+});
+
 test("admin preview restores the original fixtures, not empty backend records", () => {
   const demo = restoreAdminDemo({}, now);
-  assert.equal(adminDemoMode, false); assert.equal(demo.products.length, 8); assert.equal(demo.customers.customers.length, 16);
+  assert.equal(adminDemoMode, process.env.NODE_ENV === "development"); assert.equal(demo.products.length, 8); assert.equal(demo.customers.customers.length, 16);
   assert.equal(demo.customers.orders.length, 24); assert.equal(demo.customers.source, "demo"); assert.equal(demo.licenses.source, "demo"); assert.ok(demo.licenses.keys.length > 0);
   const analytics = getDemoAnalytics("month", now);
   assert.equal(analytics.source, "demo"); assert.equal(analytics.summary.capturedPaise, 12531800);
@@ -73,7 +91,7 @@ test("product and category SEO persist through preview saves, imports and browse
   assert.deepEqual(restored.products.find(row => row.id === product.id)!.seo, seo);
   assert.deepEqual(restored.categorySeo.Hotfix, { ...seo, version: 2 });
   assert.throws(() => saveDemoCatalog(restored.products, restored.categories, "/api/admin/categories", { name: "Hotfix", seo, version: 1 }, now, restored.categorySeo), /Reload/);
-  assert.throws(() => saveDemoCatalog(restored.products, restored.categories, "/api/admin/products", { ...product, name: "Duplicate URL", seo }, now, restored.categorySeo), /slug is already used/);
+  assert.throws(() => saveDemoCatalog(restored.products, restored.categories, "/api/admin/products", { ...product, name: "Duplicate URL", sellerId: "", seo }, now, restored.categorySeo), /slug is already used/);
   assert.throws(() => restoreAdminDemo({ ...imported, categorySeo: { ...imported.categorySeo, Hotfix: { ...seo, version: 0 } } }, now), /category SEO/);
 });
 

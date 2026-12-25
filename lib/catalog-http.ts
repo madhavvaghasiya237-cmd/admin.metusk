@@ -55,12 +55,17 @@ export function createCatalogHandlers(store: () => CatalogStore, session: (reque
     addCategory: (request: Request) => respond(async () => {
       await actor(request, true);
       const input = await body(request);
-      await store().addCategory(input && typeof input === "object" && "name" in input ? input.name : undefined, input && typeof input === "object" && "seo" in input ? input.seo : undefined);
+      await store().addCategory(input && typeof input === "object" && "name" in input ? input.name : undefined, input && typeof input === "object" && "seo" in input ? input.seo : undefined, input && typeof input === "object" && "details" in input ? input.details : undefined);
       return store().snapshot();
     }, 201),
     updateCategorySeo: (request: Request) => respond(async () => {
       await actor(request, true);
       await store().updateCategorySeo(await body(request));
+      return store().snapshot();
+    }),
+    deleteCategory: (request: Request) => respond(async () => {
+      await actor(request, true);
+      await store().deleteCategory(await body(request));
       return store().snapshot();
     }),
   };
