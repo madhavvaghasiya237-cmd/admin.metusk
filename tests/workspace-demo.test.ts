@@ -56,23 +56,22 @@ test("demo abandoned and recovered checkouts link to existing customers, orders,
   assert.throws(() => demoWorkspaceResponse("/api/admin/unfinished-checkouts/missing", {}, now), /not found/);
 });
 
-test("local preview avoids backend calls and rejects mutations; production retains backend requests", () => {
-  for (const mode of ["development", "production"] as const) {
+test("every environment uses backend records and ignores saved demo data", () => {
+  for (const mode of ["development", "production", "test"] as const) {
     const result = spawnSync(process.execPath, ["--experimental-strip-types", "--input-type=module", "-e", `
       import assert from 'node:assert/strict';
       const {commerceRequest}=await import('./lib/commerce-client.ts');
       const {adminDemoMode}=await import('./lib/admin-demo.ts');
-      assert.equal(adminDemoMode,process.env.NODE_ENV==='development');
+      assert.equal(adminDemoMode,false);
       let calls=0;
-      globalThis.localStorage={getItem:key=>key==='metusk-admin-preview-v1'?JSON.stringify({products:[]}):null};
+      globalThis.localStorage={getItem:()=>{throw new Error('Demo storage must not be read');}};
       globalThis.fetch=async()=>{calls++;return Response.json({source:'backend'});};
-      const data=await commerceRequest('/api/admin/seller-finance');
-      if(adminDemoMode){
-        assert.equal(data.source,'demo');assert.equal(calls,0);
-        assert.ok(data.sellers.every(seller=>seller.products.length>0));assert.ok(data.ledger.length>0);
-        await assert.rejects(commerceRequest('/api/admin/sellers/DEMO-SELLER-1/hold',{reason:'test'}),/disabled/);
-        assert.equal(calls,0);
-      }else{assert.equal(data.source,'backend');assert.equal(calls,1);}
+      for(const path of ['/api/admin/products','/api/admin/workspace','/api/admin/payments','/api/admin/analytics','/api/admin/seller-finance','/api/admin/sellers','/api/admin/seller-kyc','/api/admin/unfinished-checkouts']){
+        const data=await commerceRequest(path);assert.equal(data.source,'backend');
+      }
+      assert.equal(calls,8);
+      globalThis.fetch=async()=>{throw new Error('Backend unavailable');};
+      await assert.rejects(commerceRequest('/api/admin/seller-finance'),/Backend unavailable/);
     `], { env: { ...process.env, NODE_ENV: mode }, encoding: "utf8" });
     assert.equal(result.status, 0, result.stderr);
   }

@@ -65,6 +65,7 @@ beforeEach(async()=>{
   providerOrders=new Map();providerPayments=new Map();providerRefunds=new Map();transfers=new Map();calls=[];refundPending=false;refundFailed=false;timeoutOrder=false;timeoutRefund=false;timeoutTransfer=false;
   catalog=new CatalogStore(database);await catalog.migrate();store=new CommerceStore(new CommerceDatabase(database),encryptionKey,new RazorpayGateway("rzp_test_isolated","isolated-secret",transport));await store.migrate();
   payments=new CommercePayments(store);finance=new CommerceFinance(store,async()=>({version:1,status:"approved",email:seller.email,accountNumber:"00123456789",ifsc:"SBIN0001234",accountHolder:"Seller"}),true);uploads=new CommerceUploads(store,join(directory,"files"));
+  await catalog.addCategory("Hotfix");
   await catalog.create([{name:"Design",category:"Hotfix",price:"123.45",status:"Published"}],admin.id);productId=(await catalog.snapshot()).products[0].id;customerId=await store.createCustomer({name:"Buyer",email:buyer.email,country:"India"},admin);
 });
 afterEach(()=>{database.close();rmSync(directory,{recursive:true,force:true});});
@@ -81,6 +82,7 @@ test("seller pages keep products, prices, sales and orders scoped to one seller 
   const other={...seller,id:"other-seller",name:"Other Seller",email:"other@example.test"};
   database.prepare("INSERT INTO metusk_admin_user VALUES(?,?,?)").run(other.id,other.name,other.email);
   await finance.register(other,{storeName:"Other Studio"});
+  await catalog.addCategory("Beads");
   await catalog.create([{name:"Other design",category:"Beads",price:99,status:"Published"}],admin.id);
   const otherProduct=(await catalog.snapshot()).products.find(product=>product.name==="Other design")!;
   await finance.assignProduct(otherProduct.id,{sellerId:other.id},admin);

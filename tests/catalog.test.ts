@@ -31,16 +31,28 @@ beforeEach(async () => {
   database.exec("PRAGMA foreign_keys=ON");
   store = new CatalogStore(database);
   await store.migrate();
+  assert.deepEqual((await store.snapshot()).categories, []);
+  for (const name of ["Hotfix", "Embroidery", "Jacquard", "Beads"]) await store.addCategory(name);
 });
 afterEach(() => database.close());
 
-test("setup is repeatable, starts with an empty real catalogue and persists only category defaults", async () => {
+test("setup preserves saved categories and never adds defaults to an empty catalogue", async () => {
   await store.migrate();
   const snapshot = await store.snapshot();
   assert.equal(snapshot.source, "database");
   assert.equal(snapshot.products.length, 0);
   assert.deepEqual([...snapshot.categories].sort(), ["Beads", "Embroidery", "Hotfix", "Jacquard"]);
   assert.equal(isCatalogSnapshot(snapshot), true);
+  for (const name of snapshot.categories) await store.deleteCategory({ name, version: snapshot.categorySeo[name].version });
+  await store.migrate();
+  const empty = await store.snapshot();
+  assert.deepEqual(empty, { source: "database", products: [], categories: [], categorySeo: {} });
+  assert.equal(isCatalogSnapshot(empty), true);
+  assert.equal(isCatalogSnapshot({ ...empty, products: [{ ...product, category: "Hotfix" }] }), false);
+  await assert.rejects(store.create([product], admin.id), /category/i);
+  await store.addCategory("Designs");
+  await store.create([{ ...product, category: "Designs" }], admin.id);
+  assert.equal((await store.snapshot()).products.length, 1);
 });
 
 test("category settings, images and tree persist; renaming keeps products and child categories attached", async () => {
@@ -117,14 +129,17 @@ test("category HTML, links, images, flags and ranks are validated at the API bou
   assert.throws(() => categoryDescription('<a href="javascript:alert(1)">click</a>'));
 });
 
-test("the last category remains available and whitespace-only edits preserve its details", async () => {
+test("whitespace-only edits preserve category details and the last empty category can be deleted", async () => {
   for (const name of ["Beads", "Embroidery", "Jacquard"]) await store.deleteCategory({ name, version: 1 });
-  await assert.rejects(store.deleteCategory({ name: "Hotfix", version: 1 }), /at least one/);
   await store.updateCategorySeo({ previousName: " Hotfix ", name: " Hotfix ", version: 1, seo: catalogSeo(undefined, "Hotfix"), details: { featured: true } });
   await store.updateCategorySeo({ name: "Hotfix", version: 2, seo: catalogSeo(undefined, "Hotfix") });
   const after = await store.snapshot();
   assert.deepEqual(after.categories, ["Hotfix"]);
   assert.equal(after.categorySeo.Hotfix.details?.featured, true);
+  const response = await handlers().deleteCategory(request({ name: "Hotfix", version: after.categorySeo.Hotfix.version }));
+  assert.equal(response.status, 200);
+  assert.equal(isCatalogSnapshot(await response.json()), true);
+  assert.deepEqual(await store.categories(), []);
 });
 
 test("products use integer paise, server IDs, server authors and survive reopening the database", async () => {
@@ -134,6 +149,7 @@ test("products use integer paise, server IDs, server authors and survive reopeni
   try {
     let persistent = new CatalogStore(connection);
     await persistent.migrate();
+    await persistent.addCategory("Hotfix");
     await persistent.create([{ ...product, price: "0.29", seo, id: "forged", sales: 999, created_by: "forged", version: 99 }], admin.id);
     const saved = (await persistent.snapshot()).products[0];
     assert.match(saved.id, /^MT-[a-f\d-]{36}$/);

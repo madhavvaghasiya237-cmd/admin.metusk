@@ -96,6 +96,21 @@ test("empty live customer overview preserves all four original summaries and min
   assert.equal((html.match(/class="customer-summary-sparkline"/g)??[]).length,4);assert.ok(!/NaN|Infinity/.test(html));
 });
 
+test("live customer details never borrow a demo customer's picture or profile",()=>{
+  const component=componentModule(resolve("app/customer-details.tsx")).default;
+  const data={...createDemoCustomerData(new Date(now)),source:"live" as const},customer=getCustomerRows(data)[0];
+  const html=renderToStaticMarkup(React.createElement(component as import("react").ComponentType<Record<string,unknown>>,{customer,data,tab:"overview",onTabChange:()=>{},onOrder:()=>{}}));
+  assert.ok(html.includes(customer.name));assert.ok(html.includes('class="avatar"'));
+  assert.ok(!html.includes('/team/'));assert.ok(!html.includes('customer-sample.pdf'));
+});
+
+test("an empty catalogue asks for a real category before allowing product creation",()=>{
+  const component=componentModule(resolve("app/product-form.tsx")).default;
+  const html=renderToStaticMarkup(React.createElement(component as import("react").ComponentType<Record<string,unknown>>,{product:null,categories:[],ready:true,saving:false,error:"",onBack:()=>{},onSave:async()=>{}}));
+  assert.ok(html.includes("Create a category in Products → All Categories before adding a design."));
+  assert.match(html,/<button[^>]+type="submit"[^>]+disabled=""/);
+});
+
 test("demo sales cards show reconciled values/campaigns and a replayable smooth donut reveal",()=>{
   const {SalesDashboardContent}=componentModule(resolve("app/live-analytics.tsx"));
   const props={name:"Admin",data:dashboardData,customers:createDemoCustomerData(new Date(now)),categories:["Hotfix","Embroidery","Jacquard","Beads"],period:"month",custom,comparison:true,onPeriod:()=>{},onCustom:()=>{},onComparison:()=>{},onExport:()=>{},onReload:()=>{}};
