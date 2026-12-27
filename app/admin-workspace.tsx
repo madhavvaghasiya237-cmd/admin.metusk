@@ -271,6 +271,7 @@ export default function MetuskAdmin({ user }: { user: { name: string; email: str
   const [readNotifications, setReadNotifications] = useState(false);
   const [notificationPreferences, setNotificationPreferences] = useState<NotificationPreferences>({ ...defaultNotificationPreferences });
   const notificationStorageKey = `metusk-admin-notifications-v1:${user.email}`;
+  const preferencesStorageKey = `metusk-admin-preferences-v1:${user.email}`;
   useEffect(() => {
     try { setNotificationPreferences(restoreNotificationPreferences(JSON.parse(localStorage.getItem(notificationStorageKey) ?? "null"))); }
     catch { setToast("Notification preferences could not be loaded. Default preferences are active.", "error"); }
@@ -438,8 +439,8 @@ export default function MetuskAdmin({ user }: { user: { name: string; email: str
     sync();
     window.addEventListener("hashchange", sync);
     try {
-      const stored = localStorage.getItem(adminPreviewKey);
-      const preferences = stored ?? localStorage.getItem("metusk-admin-preview-v1");
+      const stored = adminDemoMode ? localStorage.getItem(adminPreviewKey) : null;
+      const preferences = localStorage.getItem(preferencesStorageKey);
       if (adminDemoMode) {
         const demo = restoreAdminDemo(stored ? JSON.parse(stored) : {});
         setProducts(demo.products); setCategories(demo.categories); setCategorySeo(demo.categorySeo); setCustomerData(demo.customers);
@@ -461,8 +462,7 @@ export default function MetuskAdmin({ user }: { user: { name: string; email: str
           setProfile(data.profile);
       }
     } catch {
-      setCatalogLoading(false); setCatalogError("Saved preview could not be loaded. Browser data has been preserved.");
-      setToast("Saved preview could not be loaded. Browser data has been preserved.", "error");
+      setToast("Saved preferences could not be loaded. Default preferences are active.", "error");
     }
     setReady(true);
     return () => window.removeEventListener("hashchange", sync);
@@ -470,11 +470,11 @@ export default function MetuskAdmin({ user }: { user: { name: string; email: str
   useEffect(() => {
     if (!ready) return;
     try {
-      const legacy = JSON.parse(localStorage.getItem(adminPreviewKey) || "{}");
       const demo = adminDemoMode && demoAsOf && customerData?.source === "demo" && licenseStore?.source === "demo" ? { products, categories, categorySeo, demoAsOf, createdCustomers: customerData.customers.filter(isCreatedCustomer), paymentEvents, licenseStore } : {};
-      localStorage.setItem(adminPreviewKey, JSON.stringify({ ...legacy, ...demo, profile, theme }));
+      localStorage.setItem(preferencesStorageKey, JSON.stringify({ profile, theme }));
+      if (adminDemoMode) localStorage.setItem(adminPreviewKey, JSON.stringify(demo));
       previewUnsaved.current = false;
-    } catch { previewUnsaved.current = true; setToast("Preview changes could not be saved on this device. Keep this tab open to avoid losing unsaved changes.", "error"); }
+    } catch { previewUnsaved.current = true; setToast("Preferences could not be saved on this device.", "error"); }
   }, [profile, theme, ready, demoAsOf, products, categories, categorySeo, customerData, paymentEvents, licenseStore]);
   useEffect(() => {
     if (adminDemoMode) return;

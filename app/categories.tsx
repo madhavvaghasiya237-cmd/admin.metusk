@@ -42,7 +42,7 @@ export default function Categories({ categories, products, seo, saving, onSave, 
   }} />;
   const currentProducts = products.filter(product => product.category === selected);
   const childCount = categories.filter(name => seo[name]?.details?.parent === selected).length;
-  const deleteReason = currentProducts.length ? "Move this category's products to another category before deleting." : childCount ? "Move its subcategories to another parent before deleting." : categories.length <= 1 ? "Keep at least one category in your catalogue." : "";
+  const deleteReason = currentProducts.length ? "Move this category's products to another category before deleting." : childCount ? "Move its subcategories to another parent before deleting." : "";
   return <div className="categories-page">
     <div className="page-heading">
       <div><div className="breadcrumb">Products <ChevronRight size={13} />All Categories</div><h1>All Categories</h1><p>Organize designs, build your category tree and manage search appearance.</p></div>

@@ -13,8 +13,8 @@ import type { CustomerProfileState, CustomerTab } from "../lib/customer-profile"
 const date = (value: string) => new Intl.DateTimeFormat("en-US", { month: "short", day: "2-digit", year: "numeric", timeZone: "UTC" }).format(new Date(value));
 const titles = { overview: "Overview", documents: "Documents" };
 
-function ProfileSidebar({ customer }: { customer: CustomerRow }) {
-  const business = getCustomerBusiness(customer.id);
+function ProfileSidebar({ customer, hasDemo }: { customer: CustomerRow; hasDemo: boolean }) {
+  const business = hasDemo ? getCustomerBusiness(customer.id) : null;
   return <aside className="card ncustomer-sidebar" aria-label="Customer information">
     <div className="ncustomer-person">{business ? <img src={`/team/${business.id}.jpg`} width="60" height="60" alt="" /> : <span className="avatar">{customer.name.split(" ").map(part => part[0]).slice(0, 2).join("")}</span>}<h1>{customer.name}</h1></div>
     <div className="ncustomer-information"><section><h2><CrmIcon name="contact" size={16} />Customer information</h2><dl>{[["Email", customer.email], ["Location", customer.country], ["Joined", date(customer.createdAt)]].map(([label, value]) => <div key={label}><dt>{label}:</dt><dd>{value}</dd></div>)}</dl></section></div>
@@ -46,7 +46,8 @@ function Documents({ removed, onDelete, hasDemo }: { removed: string[]; onDelete
 }
 
 export default function CustomerDetails({ customer, data, tab, onTabChange, onOrder }: { customer: CustomerRow; data: CustomerData; tab: CustomerTab; onTabChange: (tab: CustomerTab) => void; onOrder: (id: string) => void }) {
-  const [state, setState] = useState(() => createCustomerProfileState(customer.id, new Date(data.asOf)));
+  const hasDemo = data.source === "demo" && !!getCustomerBusiness(customer.id);
+  const [state, setState] = useState<CustomerProfileState>(() => hasDemo ? createCustomerProfileState(customer.id, new Date(data.asOf)) : { notes: [], deletedDocumentIds: [], dealStages: {}, renewalDate: null });
   const [loaded, setLoaded] = useState(false);
   const [version, setVersion] = useState(0);
   const [notice, setNotice] = useState("");
@@ -80,8 +81,8 @@ export default function CustomerDetails({ customer, data, tab, onTabChange, onOr
       setState(result.state); setVersion(result.version); setNotice("Customer changes saved to the database.");
     } catch (error) { setNotice(error instanceof Error ? error.message : "Could not save changes."); }
   }
-  return <div className="ncustomer-layout"><ProfileSidebar customer={customer} /><div className="ncustomer-main"><ProfileTabs tab={tab} onChange={onTabChange} />{notice && <p className="ncustomer-notice" role="status">{notice}</p>}<div id="customer-tab-panel" role="tabpanel" aria-labelledby={`customer-tab-${tab}`} className="ncustomer-tab-panel" key={tab}>
+  return <div className="ncustomer-layout"><ProfileSidebar customer={customer} hasDemo={hasDemo} /><div className="ncustomer-main"><ProfileTabs tab={tab} onChange={onTabChange} />{notice && <p className="ncustomer-notice" role="status">{notice}</p>}<div id="customer-tab-panel" role="tabpanel" aria-labelledby={`customer-tab-${tab}`} className="ncustomer-tab-panel" key={tab}>
     {tab === "overview" && <section className="card ncustomer-purchases"><h2>Purchase History</h2><div className="table-scroll"><table><thead><tr>{["Order ID", "Date", "Product", "Qty", "Amount", "Payment"].map((label) => <th key={label}>{label}</th>)}</tr></thead><tbody>{customer.orders.map((order) => <tr key={order.id}><td><button onClick={() => onOrder(order.id)}>{order.id}</button></td><td>{date(order.date)}</td><td>{order.product}</td><td>1</td><td>{money(order.amount)}</td><td>{order.status}</td></tr>)}</tbody></table>{!customer.orders.length && <p className="ncustomer-empty">No purchases yet.</p>}</div></section>}
-    {tab === "documents" && (loaded ? <Documents removed={state.deletedDocumentIds} onDelete={id => { void removeDocument(id); }} hasDemo={!!getCustomerBusiness(customer.id)} /> : <p role="status">Loading customer documents…</p>)}
+    {tab === "documents" && (loaded ? <Documents removed={state.deletedDocumentIds} onDelete={id => { void removeDocument(id); }} hasDemo={hasDemo} /> : <p role="status">Loading customer documents…</p>)}
   </div></div></div>;
 }
