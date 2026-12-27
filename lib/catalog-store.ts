@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import type { Pool, PoolClient } from "pg";
-import { categories as defaultCategories } from "./data.ts";
 import { CatalogError, catalogInput, catalogName, catalogSeo, assignCatalogSeo, catalogDetails, generatedProductSku, generatedDesignCodes, changeCatalogCategory, categoryDetails } from "./catalog.ts";
 import type { CatalogSnapshot, CatalogSeo, CatalogDetails } from "./catalog.ts";
 import { productImportRowLimit } from "./product-import.ts";
@@ -79,9 +78,6 @@ export class CatalogStore {
         version INTEGER NOT NULL CHECK(version > 0), PRIMARY KEY(kind,entity_id), UNIQUE(kind,slug)
       )`);
       await this.query(connection, "CREATE TABLE IF NOT EXISTS metusk_catalog_category_details(name TEXT PRIMARY KEY REFERENCES metusk_catalog_category(name),details TEXT NOT NULL)");
-      for (const name of (await this.categoryNames(connection)).length ? [] : defaultCategories) {
-        await this.query(connection, "INSERT INTO metusk_catalog_category(name, name_key, created_at) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING", [name, name.toLowerCase(), new Date().toISOString()]);
-      }
       for (const kind of ["product", "category"] as const) {
         const existing = await this.query<SeoRow>(connection, "SELECT * FROM metusk_catalog_seo WHERE kind=$1", [kind]);
         const used = new Set(existing.map(row => row.slug)), ids = new Set(existing.map(row => row.entity_id));

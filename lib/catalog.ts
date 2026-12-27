@@ -189,7 +189,6 @@ export function changeCatalogCategory(current: Pick<CatalogSnapshot, "products" 
   if (deleting) {
     if (current.products.some(product => product.category === previousName)) throw new CatalogError("Move this category's products before deleting it.", 409);
     if (Object.values(categorySeo).some(entry => entry.details?.parent === previousName)) throw new CatalogError("Move this category's subcategories before deleting it.", 409);
-    if (current.categories.length <= 1) throw new CatalogError("Keep at least one category in your catalogue.", 409);
     return { products: current.products, categories: current.categories.filter(category => category !== previousName), categorySeo };
   }
   if (name.toLowerCase() === "all") throw new CatalogError("All is reserved for catalogue filters. Choose a different category name.");
@@ -231,7 +230,7 @@ export function isCatalogSnapshot(value: unknown): value is CatalogSnapshot {
   if (!value || typeof value !== "object") return false;
   const snapshot = value as CatalogSnapshot;
   try { restoreCategorySeo(snapshot.categorySeo, snapshot.categories); } catch { return false; }
-  return snapshot.source === "database" && Array.isArray(snapshot.categories) && snapshot.categories.length > 0 &&
+  return snapshot.source === "database" && Array.isArray(snapshot.categories) &&
     snapshot.categories.every((name) => typeof name === "string" && name.trim().length > 0 && name.length <= 80) &&
     new Set(snapshot.categories.map((name) => name.toLowerCase())).size === snapshot.categories.length &&
     Array.isArray(snapshot.products) && snapshot.products.every((product) => product &&

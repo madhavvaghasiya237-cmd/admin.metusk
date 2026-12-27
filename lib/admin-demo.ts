@@ -8,7 +8,7 @@ import type { LicenseStore } from "./licenses.ts";
 import { isPaymentEvents, restoreDemoPaymentEvents } from "./payments.ts";
 import type { PaymentEvent } from "./payments.ts";
 
-export const adminDemoMode = process.env.NODE_ENV === "development";
+export const adminDemoMode = false;
 export const adminPreviewKey = "metusk-admin-preview-v2";
 export const demoSellers = [
   { id: "DEMO-SELLER-1", name: "Aarav Shah", storeName: "Aarav Design Studio" },
