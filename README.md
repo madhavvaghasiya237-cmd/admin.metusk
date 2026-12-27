@@ -1,6 +1,6 @@
 # Metusk Admin
 
-A Next.js + React + TypeScript admin with Metusk branding, INR prices, locally hosted Geist fonts and the existing dashboard design pattern. The fresh backend uses PostgreSQL in production or SQLite for local/single-server use; the Designhub repository is not reused.
+A Next.js + React + TypeScript admin with Metusk branding, INR prices, locally hosted Roboto body text and Poppins headings and the existing dashboard design pattern. The fresh backend uses PostgreSQL in production or SQLite for local/single-server use; the Designhub repository is not reused.
 
 Typography uses 14px/21px body and controls, 18px/28px headings, 20px/28px summary values, and 12px/16px table headers, badges and chart axes. Light/dark preferences, keyboard navigation and responsive layouts are retained.
 
