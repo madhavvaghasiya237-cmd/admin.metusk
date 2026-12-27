@@ -14,7 +14,7 @@ npm run backend:setup
 npm run dev
 ```
 
-Setup is repeatable and preserves records. It creates category defaults and the visible 30-day Standard licence package; it does not insert sample products, customers, orders, transactions or sellers. Local setup creates an independent `COMMERCE_ENCRYPTION_KEY` in the Git-ignored `.env.local`. If licences already exist and their key is missing, setup refuses to replace it. Back up the original encryption keys separately from the database.
+Setup is repeatable and preserves records. It creates the visible 30-day Standard licence package; it does not insert sample categories, products, customers, orders, transactions or sellers. Local setup creates an independent `COMMERCE_ENCRYPTION_KEY` in the Git-ignored `.env.local`. If licences already exist and their key is missing, setup refuses to replace it. Back up the original encryption keys separately from the database.
 
 The admin screens now load commerce records from the server. Old browser preview data is preserved but is not an authoritative source and is not automatically imported. Browser preferences remain local.
 
@@ -34,7 +34,7 @@ All `/api/admin/*` reads/writes require a current database-backed admin session.
 | `/api/admin/products/import` | POST | `{ products: [...] }`, 1–500, atomic |
 | `/api/admin/categories` | GET / POST | POST `{ name, seo?, details? }` |
 | `/api/admin/categories` | PATCH | `{ name, previousName?, version, seo, details? }`; use `previousName` when renaming |
-| `/api/admin/categories` | DELETE | `{ name, version }`; rejects categories with products/children and the last remaining category |
+| `/api/admin/categories` | DELETE | `{ name, version }`; rejects categories with products/children; the last empty category can be deleted |
 | `/api/admin/products/:id/seller` | POST | `{ sellerId }`, or `null` for platform ownership |
 
 Prices are validated decimal INR, stored as integer paise. IDs/authors/timestamps are assigned by the server. Product versions prevent stale overwrites. Names/categories are normalized and duplicate imports roll back completely. Sales counts update atomically with confirmed captures/full refunds. Existing orders retain their seller, price, commission and package snapshots when catalogue settings change.
@@ -45,7 +45,7 @@ Product images and design ZIPs use the existing private upload routes, up to 25 
 
 SEO uses `{ title, description, slug, imageAlt }`, limited to 70/320/120/200 characters respectively. Slugs must use lowercase letters, numbers and single hyphens; Unicode letters are supported. Blank title, slug and alt text use the entity name. Imports without SEO generate unique slugs; explicitly duplicated slugs return 409. Product updates that omit `seo` preserve existing SEO. Category SEO has its own `version` to reject stale updates. Repeat `npm run backend:setup` when deploying this change: the additive SEO table backfills existing products/categories without replacing their records or customized metadata.
 
-Category `details` stores `active`, `featured`, `megaMenu` booleans (defaults true/false/false), `parent` (existing category name or blank), integer `rank` (0–999999), `link` (http(s) URL or root-relative path), `image` (PNG/JPEG/WebP data URL, at most 524288 characters), sanitized HTML `description` (10000 characters), and `keywords` (1000). The editor converts images to thumbnails before saving. Category settings appear inside the versioned `categorySeo[name].details` map. Parent cycles are rejected; rank sorts siblings. Renames atomically move product references and child parents, incrementing their versions. Omitting details on an SEO edit preserves existing settings. Repeat `npm run backend:setup` on deployment for the additive category-details table; existing records are preserved. Category defaults seed only an empty catalogue, so deleted defaults do not return.
+Category `details` stores `active`, `featured`, `megaMenu` booleans (defaults true/false/false), `parent` (existing category name or blank), integer `rank` (0–999999), `link` (http(s) URL or root-relative path), `image` (PNG/JPEG/WebP data URL, at most 524288 characters), sanitized HTML `description` (10000 characters), and `keywords` (1000). The editor converts images to thumbnails before saving. Category settings appear inside the versioned `categorySeo[name].details` map. Parent cycles are rejected; rank sorts siblings. Renames atomically move product references and child parents, incrementing their versions. Omitting details on an SEO edit preserves existing settings. Repeat `npm run backend:setup` on deployment for the additive category-details table; existing records are preserved. Setup never seeds category defaults. Existing categories must be explicitly deleted; deleting all empty categories is supported and setup does not recreate them.
 
 In the current admin preview, product and category SEO persist in browser storage. Edit a product's **SEO** section, or use **Products → All Categories → select a category → SEO**. The search preview uses an example domain. These fields do not publish pages: the separate public storefront must consume them for page metadata, URLs and main-image alt text. Existing published URL changes require redirects in that storefront. The admin itself remains `noindex`.
 
